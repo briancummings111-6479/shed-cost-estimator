@@ -28,259 +28,103 @@ import {
   FileText,
   GraduationCap,
   ShieldCheck,
-  Check
+  Check,
+  RefreshCw,
+  Loader2,
+  MapPin,
+  Globe,
+  Save,
+  Share2,
+  FolderOpen,
+  Upload,
+  Copy,
+  Trash2,
+  StickyNote,
+  Phone,
+  Mail,
+  Link2,
+  Plus,
+  Search
 } from 'lucide-react';
+import {
+  buildLowesSearchUrl,
+  LOWES_CATALOG,
+  LOWES_REDDING_STORE,
+  resolveLowesProduct,
+  type LowesPriceLookupItemInput,
+  type LowesPriceResult,
+  type LowesPriceSource,
+  type LowesPricingApiError,
+  type LowesPricingApiResponse,
+} from './lib/lowesCatalog';
+import {
+  buildBidShareUrl,
+  createAdditionalItemId,
+  createDefaultJobInfo,
+  createDefaultShedConfig,
+  createSaveId,
+  decodeSharedBidInput,
+  deleteSavedBid,
+  encodeBidShareCode,
+  extractSharedBidFromLocation,
+  formatSiteAddress,
+  listSavedBids,
+  loadWorkingDraft,
+  saveWorkingDraft,
+  upsertSavedBid,
+  type AdditionalSupplierItem,
+  type BuildModel,
+  type DoorType,
+  type FoundationType,
+  type InteriorFinish,
+  type JobInfo,
+  type JoistSpacing,
+  type MaterialUom,
+  type Overhang,
+  type PriceSourceTag,
+  type RoofPitch,
+  type RoofingMaterial,
+  type RoofStyle,
+  type SavedBidPayload,
+  type ShedConfig,
+  type ShedLength,
+  type ShedWidth,
+  type SidingType,
+  type StudSpacing,
+  type Ventilation,
+  type WallHeight,
+  type WindowCount,
+} from './lib/bidStorage';
+
+export { LOWES_CATALOG, LOWES_REDDING_STORE };
 
 // --- TYPES & INTERFACES ---
 
-type ShedWidth = 8 | 10 | 12;
-type ShedLength = 8 | 10 | 12 | 14 | 16 | 20;
-type WallHeight = 7 | 8;
-type BuildModel = 'Shop-Built (Delivered via Trailer)' | 'On-Site (Stick-Built on Property)';
-type FoundationType = 'Wood Floor on Skids' | 'Wood Floor on Pier Blocks' | 'Concrete Slab (No Wooden Floor)';
-type JoistSpacing = 12 | 16;
-type StudSpacing = 16 | 24;
-type SidingType = 'LP SmartSide Panel (4x8)' | 'T1-11 Plywood (4x8)' | 'OSB + Housewrap + Lap Siding';
-type DoorType = 'Single 36" Pre-Hung Door' | '60" Shop-Built Double Doors' | '72" Shop-Built Double Doors';
-type WindowCount = 0 | 1 | 2 | 3 | 4;
-type InteriorFinish = 'Open Studs (None)' | '1/2" Plywood / OSB' | '1/2" Drywall';
-type RoofStyle = 'Gable' | 'Lean-To (Single Slope)';
-type RoofPitch = 3 | 4 | 6;
-type Overhang = 6 | 12;
-type RoofingMaterial = 'Architectural Shingles' | '3-Tab Shingles' | 'Corrugated Metal Panels';
-type Ventilation = 'Gable Louvers (Pair)' | 'Ridge Vent' | 'None';
-
-interface JobInfo {
-  projectId: string;
-  customerName: string;
-  estimatorName: string;
-  instructorName: string;
-  supplierName: string;
-  salesDeskRep: string;
-  quoteDate: string;
-}
-
-interface ShedConfig {
-  width: ShedWidth;
-  length: ShedLength;
-  wallHeight: WallHeight;
-  buildModel: BuildModel;
-  foundationType: FoundationType;
-  joistSpacing: JoistSpacing;
-  studSpacing: StudSpacing;
-  sidingType: SidingType;
-  doorType: DoorType;
-  windowCount: WindowCount;
-  interiorFinish: InteriorFinish;
-  roofStyle: RoofStyle;
-  roofPitch: RoofPitch;
-  overhang: Overhang;
-  roofingMaterial: RoofingMaterial;
-  ventilation: Ventilation;
-  primerCaulkPackage: boolean;
-  wasteFactor: number;
-  salesTaxRate: number;
-  deliveryFee: number;
-  profitMargin: number;
-}
-
 interface MaterialItem {
   id: string;
-  category: 1 | 2 | 3 | 4 | 5;
+  category: 1 | 2 | 3 | 4 | 5 | 6;
   categoryTitle: string;
   name: string;
   spec: string;
   quantity: number;
-  uom: 'EA' | 'SHT' | 'BDL' | 'ROLL' | 'LBS' | 'TUB' | 'GL';
+  uom: MaterialUom;
   defaultPrice: number;
   explanation: string;
-  homeDepotUrl?: string;
-  homeDepotModel?: string;
-  homeDepotTitle?: string;
+  lowesUrl?: string;
+  lowesModel?: string;
+  lowesTitle?: string;
+  lowesSearchQuery?: string;
 }
 
-// Verified Home Depot Product Catalog mapping for trade items
-export const HOME_DEPOT_CATALOG: Record<string, { url: string; sku: string; title: string }> = {
-  // 1. Foundation & Floor System
-  found_sill_sealer: {
-    url: 'https://www.homedepot.com/s/Owens%20Corning%20FoamSealR%205.5%20in%20x%2050%20ft',
-    sku: 'FoamSealR 5.5"x50\'',
-    title: 'Owens Corning FoamSealR 5.5 in. x 50 ft. Polyethylene Sill Plate Gasket',
-  },
-  found_slab_anchors: {
-    url: 'https://www.homedepot.com/s/Red%20Head%201%2F2%20in%20x%205-1%2F2%20in%20Wedge%20Anchor',
-    sku: 'Red Head 1/2"x5-1/2"',
-    title: 'Red Head 1/2 in. x 5-1/2 in. Hex-Head Concrete Wedge Anchors',
-  },
-  found_skids_pt: {
-    url: 'https://www.homedepot.com/s/4%20in.%20x%204%20in.%20Ground%20Contact%20Pressure-Treated%20Timber',
-    sku: '4x4 PT Timber',
-    title: '4 in. x 4 in. Ground Contact Pressure-Treated Skid Timber',
-  },
-  found_piers_block: {
-    url: 'https://www.homedepot.com/s/Concrete%20Deck%20Block%204-way',
-    sku: 'Deck Block 4-Way',
-    title: 'Precast Concrete Deck Pier Block with 4-Way Notch',
-  },
-  found_rim_joists: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%206%20in.%20Ground%20Contact%20Pressure-Treated%20Lumber',
-    sku: '2x6 PT Ground Contact',
-    title: '2 in. x 6 in. Ground Contact #2 Prime Pressure-Treated Rim Joists',
-  },
-  found_floor_joists: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%206%20in.%20Pressure-Treated%20Lumber',
-    sku: '2x6 PT Joists',
-    title: '2 in. x 6 in. #2 Prime Pressure-Treated Floor Joists',
-  },
-  found_subfloor_osb: {
-    url: 'https://www.homedepot.com/s/23%2F32%20in%20x%204%20ft%20x%208%20ft%20Tongue%20and%20Groove%20OSB',
-    sku: '23/32" T&G OSB',
-    title: '23/32 in. (3/4") x 4 ft. x 8 ft. Tongue and Groove Subfloor OSB Panel',
-  },
-  found_subfloor_glue: {
-    url: 'https://www.homedepot.com/s/Liquid%20Nails%20Subfloor%20Adhesive%2028%20oz',
-    sku: 'Liquid Nails LNP-902',
-    title: 'Liquid Nails Subfloor and Deck 28 oz. Heavy-Duty Construction Adhesive',
-  },
-
-  // 2. Framing Lumber (Plates, Studs, Headers, Rafters, Ridge)
-  frame_plates_long: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%204%20in.%20SPF%20Framing%20Lumber',
-    sku: '2x4 SPF Plates',
-    title: '2 in. x 4 in. #2 Prime Kiln-Dried SPF Wall Plate Lumber',
-  },
-  frame_plates_short: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%204%20in.%20SPF%20Framing%20Lumber',
-    sku: '2x4 SPF Plates',
-    title: '2 in. x 4 in. #2 Prime Kiln-Dried SPF Wall Plate Lumber',
-  },
-  frame_studs: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%204%20in.%20x%2092-5%2F8%20in.%20Stud',
-    sku: '2x4x92-5/8" Stud',
-    title: '2 in. x 4 in. x 92-5/8 in. Kiln-Dried SPF Pre-Cut Wall Studs',
-  },
-  frame_headers: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%206%20in.%20x%208%20ft.%20Framing%20Lumber',
-    sku: '2x6x8\' Header',
-    title: '2 in. x 6 in. x 8 ft. #2 SPF Structural Door & Window Header Lumber',
-  },
-  frame_transit_braces: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%204%20in.%20x%2012%20ft.%20Lumber',
-    sku: '2x4x12\' Bracing',
-    title: '2 in. x 4 in. x 12 ft. #2 SPF Diagonal Transport Braces',
-  },
-  frame_rafters: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%204%20in.%20SPF%20Lumber',
-    sku: 'SPF Rafter Lumber',
-    title: '2 in. x 4 in. / 2 in. x 6 in. SPF Structural Roof Rafter Stock',
-  },
-  frame_ridge_board: {
-    url: 'https://www.homedepot.com/s/2%20in.%20x%206%20in.%20SPF%20Lumber',
-    sku: '2x6 SPF Ridge',
-    title: '2 in. x 6 in. #2 SPF Structural Center Ridge Board',
-  },
-
-  // 3. Sheathing, Siding & Trim
-  sheath_roof_osb: {
-    url: 'https://www.homedepot.com/s/7%2F16%20in.%20x%204%20ft.%20x%208%20ft.%20OSB',
-    sku: '7/16" 4x8 OSB',
-    title: '7/16 in. x 4 ft. x 8 ft. OSB Structural Roof Sheathing Panel',
-  },
-  siding_panels: {
-    url: 'https://www.homedepot.com/s/LP%20SmartSide%2038%20Series%204%20ft.%20x%208%20ft.',
-    sku: 'LP SmartSide 38 Series',
-    title: 'LP SmartSide 38 Series 4 ft. x 8 ft. Primed Engineered Strand Siding',
-  },
-  trim_corners: {
-    url: 'https://www.homedepot.com/s/1%20in.%20x%204%20in.%20Primed%20Exterior%20Trim%20Board',
-    sku: '1x4 Primed Trim',
-    title: '1 in. x 4 in. Primed Engineered Exterior Corner Trim Board',
-  },
-  trim_fascia: {
-    url: 'https://www.homedepot.com/s/1%20in.%20x%206%20in.%20x%2012%20ft.%20Primed%20Trim%20Board',
-    sku: '1x6x12\' Fascia',
-    title: '1 in. x 6 in. x 12 ft. Primed Exterior Eave & Rake Fascia Board',
-  },
-  interior_sheathing: {
-    url: 'https://www.homedepot.com/s/1%2F2%20in.%20x%204%20ft.%20x%208%20ft.%20CDX%20Plywood',
-    sku: '1/2" 4x8 Sheathing',
-    title: '1/2 in. x 4 ft. x 8 ft. CDX Plywood / Drywall Interior Liner',
-  },
-
-  // 4. Roofing & Weather Barrier
-  roof_underlayment: {
-    url: 'https://www.homedepot.com/s/Synthetic%20Roof%20Underlayment%2010%20sq',
-    sku: 'Synthetic 10 Sq Roll',
-    title: 'Synthetic High-Performance Roof Underlayment (10 Square Roll)',
-  },
-  roof_drip_edge: {
-    url: 'https://www.homedepot.com/s/10%20ft.%20Aluminum%20Drip%20Edge%20Flashing',
-    sku: '10\' Drip Edge',
-    title: '10 ft. Aluminum Roof Perimeter Drip Edge Flashing',
-  },
-  roof_cover_material: {
-    url: 'https://www.homedepot.com/s/GAF%20Timberline%20HDZ%20Architectural%20Shingles',
-    sku: 'GAF Timberline HDZ',
-    title: 'GAF Timberline HDZ Architectural Lifetime Shingles (33.3 sq. ft./bundle)',
-  },
-  roof_ventilation: {
-    url: 'https://www.homedepot.com/s/12%20in.%20x%2012%20in.%20Gable%20Louver%20Vent',
-    sku: '12x12 Louver / Ridge Vent',
-    title: '12 in. x 12 in. Aluminum Gable Louver Vent with Bug Screen',
-  },
-
-  // 5. Hardware, Fasteners & Finishes
-  fasteners_16d_framing: {
-    url: 'https://www.homedepot.com/s/16d%203-1%2F2%20in.%20Common%20Framing%20Nails',
-    sku: '16d Common Nails',
-    title: '16d (3-1/2 in.) Smooth-Shank Common Steel Framing Nails',
-  },
-  fasteners_8d_sheathing: {
-    url: 'https://www.homedepot.com/s/8d%202-3%2F8%20in.%20Ring%20Shank%20Nails',
-    sku: '8d Ring-Shank Nails',
-    title: '8d (2-3/8 in.) Ring-Shank Exterior Sheathing Nails',
-  },
-  fasteners_roofing_nails: {
-    url: 'https://www.homedepot.com/s/1-1%2F4%20in.%20Galvanized%20Roofing%20Nails',
-    sku: '1-1/4" Roofing Nails',
-    title: '1-1/4 in. Electro-Galvanized Coil/Hand Roofing Nails',
-  },
-  door_prehung_unit: {
-    url: 'https://www.homedepot.com/s/36%20in.%20x%2080%20in.%20Outswing%20Prehung%20Exterior%20Door',
-    sku: '36x80 Prehung Door',
-    title: '36 in. x 80 in. Outswing Solid-Core Pre-Hung Exterior Door',
-  },
-  door_unit_or_hinges: {
-    url: 'https://www.homedepot.com/p/Everbilt-8-in-Black-Heavy-Duty-Tee-Hinge-24585/327600106',
-    sku: 'Everbilt 24585 (327600106)',
-    title: 'Everbilt 8 in. Heavy-Duty Black Zinc Heavy T-Hinge',
-  },
-  door_lock_latch: {
-    url: 'https://www.homedepot.com/s/Shed%20Door%20Locking%20T-Handle%20Latch',
-    sku: 'Locking T-Handle Kit',
-    title: 'Heavy-Duty Shed Door Locking T-Handle Latch Kit with Rods',
-  },
-  door_cane_bolts: {
-    url: 'https://www.homedepot.com/s/Heavy-Duty%20Cane%20Bolt',
-    sku: '18" Cane Bolt',
-    title: '18 in. Heavy-Duty Spring-Loaded Cane Bolt and Flush Lock',
-  },
-  window_units: {
-    url: 'https://www.homedepot.com/s/24%20in.%20x%2036%20in.%20Shed%20Window',
-    sku: '24x36 Vinyl Window',
-    title: '24 in. x 36 in. Single-Hung Vinyl Shed Window with Screen',
-  },
-  primer_paint: {
-    url: 'https://www.homedepot.com/s/Behr%20Premium%20Plus%20Exterior%20Paint%20Primer',
-    sku: 'Behr Premium Plus 1 Gal',
-    title: 'Behr Premium Plus Exterior 100% Acrylic Primer & Paint (1 Gallon)',
-  },
-  exterior_caulk: {
-    url: 'https://www.homedepot.com/s/DAP%20Dynaflex%20230%20Exterior%20Sealant',
-    sku: 'DAP Dynaflex 230 10 oz',
-    title: 'DAP Dynaflex 230 Premium Elastomeric Exterior Sealant (10 oz)',
-  },
-};
+interface PriceCheckBannerState {
+  type: 'success' | 'warning' | 'error';
+  title: string;
+  message: string;
+  actionUrl?: string;
+  sources?: LowesPriceSource[];
+  modelUsed?: string;
+  checkedAt?: string;
+}
 
 // Baseline Trade Price Defaults
 const DEFAULT_BASELINE_PRICES: Record<string, number> = {
@@ -354,81 +198,460 @@ export function ChybaLogo({ className = 'h-14', isLight = false }: { className?:
   );
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildDefaultPriceSources(): Record<string, PriceSourceTag> {
+  const sources: Record<string, PriceSourceTag> = {};
+  Object.keys(DEFAULT_BASELINE_PRICES).forEach((k) => {
+    sources[k] = 'baseline';
+  });
+  return sources;
+}
+
+const INDIVIDUAL_FINISH_PRESETS: Record<'primer' | 'paint' | 'caulk', Omit<AdditionalSupplierItem, 'id'>> = {
+  primer: {
+    name: 'Valspar Exterior Latex Primer (1 Gal)',
+    sku: 'Valspar Primer 1 Gal',
+    description: 'Exterior bonding primer for bare wood, siding, and trim',
+    quantity: 1,
+    uom: 'GL',
+    unitPrice: 36.0,
+  },
+  paint: {
+    name: 'Valspar Duramax Exterior Paint (1 Gal)',
+    sku: 'Valspar Duramax 1 Gal',
+    description: '100% acrylic exterior siding & trim finish coat',
+    quantity: 2,
+    uom: 'GL',
+    unitPrice: 44.0,
+  },
+  caulk: {
+    name: 'DAP Dynaflex 230 Exterior Sealant & Caulk (10.1 oz)',
+    sku: 'DAP Dynaflex 230',
+    description: 'Elastomeric exterior caulk for trim, door jambs, and window seams',
+    quantity: 4,
+    uom: 'TUB',
+    unitPrice: 7.5,
+  },
+};
+
 export default function App() {
   // --- STATE ---
-  const [jobInfo, setJobInfo] = useState<JobInfo>({
-    projectId: 'CHYBA-SHED-2026-01',
-    customerName: 'Redding Community Project',
-    estimatorName: 'CHYBA Trades Student Crew',
-    instructorName: 'Vocational Construction Lead',
-    supplierName: 'Meeks Lumber / 84 Lumber Pro Desk',
-    salesDeskRep: 'Contractor Desk Representative',
-    quoteDate: new Date().toISOString().split('T')[0],
-  });
+  const [jobInfo, setJobInfo] = useState<JobInfo>(() => createDefaultJobInfo());
+  const [config, setConfig] = useState<ShedConfig>(() => createDefaultShedConfig());
+  const [unitPrices, setUnitPrices] = useState<Record<string, number>>(() => ({ ...DEFAULT_BASELINE_PRICES }));
+  const [priceSources, setPriceSources] = useState<Record<string, PriceSourceTag>>(() => buildDefaultPriceSources());
+  const [additionalItems, setAdditionalItems] = useState<AdditionalSupplierItem[]>([]);
+  const [additionalItemsNotes, setAdditionalItemsNotes] = useState<string>('');
 
-  const [config, setConfig] = useState<ShedConfig>({
-    width: 10,
-    length: 12,
-    wallHeight: 8,
-    buildModel: 'Shop-Built (Delivered via Trailer)',
-    foundationType: 'Wood Floor on Skids',
-    joistSpacing: 16,
-    studSpacing: 16,
-    sidingType: 'LP SmartSide Panel (4x8)',
-    doorType: '60" Shop-Built Double Doors',
-    windowCount: 1,
-    interiorFinish: 'Open Studs (None)',
-    roofStyle: 'Gable',
-    roofPitch: 4,
-    overhang: 6,
-    roofingMaterial: 'Architectural Shingles',
-    ventilation: 'Gable Louvers (Pair)',
-    primerCaulkPackage: true,
-    wasteFactor: 10,
-    salesTaxRate: 7.25,
-    deliveryFee: 0,
-    profitMargin: 25,
-  });
+  const [currentSaveId, setCurrentSaveId] = useState<string>(() => createSaveId());
+  const [savedBids, setSavedBids] = useState<SavedBidPayload[]>([]);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState<boolean>(false);
+  const [showSaveShareModal, setShowSaveShareModal] = useState<boolean>(false);
+  const [importText, setImportText] = useState<string>('');
+  const [shareFeedback, setShareFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [sharedBidBanner, setSharedBidBanner] = useState<string | null>(null);
 
-  const [unitPrices, setUnitPrices] = useState<Record<string, number>>({});
+  const didHydrateRef = useRef(false);
+  const skipNextChangeTrackingRef = useRef(true);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [aiPriceMeta, setAiPriceMeta] = useState<Record<string, LowesPriceResult>>({});
+  const [isCheckingAllPrices, setIsCheckingAllPrices] = useState<boolean>(false);
+  const [checkingItemIds, setCheckingItemIds] = useState<Record<string, boolean>>({});
+  const [priceCheckProgress, setPriceCheckProgress] = useState<string | null>(null);
+  const [priceCheckBanner, setPriceCheckBanner] = useState<PriceCheckBannerState | null>(null);
   const [activeTab, setActiveTab] = useState<'takeoff' | 'printPreview' | 'schematic'>('takeoff');
   const [showCallGuideModal, setShowCallGuideModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [printSuccessNotice, setPrintSuccessNotice] = useState<string | null>(null);
 
-  // Initialize or maintain unit prices from defaults
-  useEffect(() => {
-    setUnitPrices((prev) => {
-      const updated = { ...prev };
-      let changed = false;
-      Object.keys(DEFAULT_BASELINE_PRICES).forEach((key) => {
-        if (updated[key] === undefined) {
-          updated[key] = DEFAULT_BASELINE_PRICES[key];
-          changed = true;
-        }
-      });
-      return changed ? updated : prev;
+  const mergeWithBaselinePrices = (
+    incoming: Record<string, number>,
+    extraItems: AdditionalSupplierItem[] = [],
+  ): Record<string, number> => {
+    const merged: Record<string, number> = {
+      ...DEFAULT_BASELINE_PRICES,
+      ...incoming,
+    };
+    extraItems.forEach((item) => {
+      if (merged[item.id] === undefined) {
+        merged[item.id] = item.unitPrice;
+      }
     });
+    return merged;
+  };
+
+  const mergeWithBaselineSources = (incoming: Record<string, PriceSourceTag>): Record<string, PriceSourceTag> => ({
+    ...buildDefaultPriceSources(),
+    ...incoming,
+  });
+
+  const buildCurrentBidPayload = (saveIdOverride?: string, savedAtOverride?: string): SavedBidPayload => {
+    const labelProject = jobInfo.projectId.trim() || 'Untitled Project';
+    const labelCustomer = jobInfo.customerName.trim() || 'Customer';
+    return {
+      schemaVersion: 1,
+      saveId: saveIdOverride || currentSaveId,
+      savedAt: savedAtOverride || new Date().toISOString(),
+      label: `${labelProject} — ${labelCustomer}`,
+      jobInfo,
+      config,
+      unitPrices,
+      priceSources,
+      additionalItems,
+      additionalItemsNotes,
+    };
+  };
+
+  // Hydrate shared bid from URL or working draft from localStorage on mount
+  useEffect(() => {
+    const existingSaved = listSavedBids();
+    setSavedBids(existingSaved);
+
+    const sharedFromUrl = extractSharedBidFromLocation();
+    if (sharedFromUrl) {
+      skipNextChangeTrackingRef.current = true;
+      setJobInfo(sharedFromUrl.jobInfo);
+      setConfig(sharedFromUrl.config);
+      setAdditionalItems(sharedFromUrl.additionalItems || []);
+      setAdditionalItemsNotes(sharedFromUrl.additionalItemsNotes || '');
+      setUnitPrices(mergeWithBaselinePrices(sharedFromUrl.unitPrices, sharedFromUrl.additionalItems));
+      setPriceSources(mergeWithBaselineSources(sharedFromUrl.priceSources));
+      setCurrentSaveId(createSaveId());
+      setLastSavedAt(null);
+      setHasUnsavedChanges(true);
+      setSharedBidBanner(
+        `Loaded shared bid "${sharedFromUrl.label}" — click Save Bid to store a copy in this browser.`,
+      );
+      try {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch {
+        // Ignore history restriction
+      }
+      didHydrateRef.current = true;
+      return;
+    }
+
+    const draft = loadWorkingDraft();
+    if (draft) {
+      skipNextChangeTrackingRef.current = true;
+      setJobInfo(draft.jobInfo);
+      setConfig(draft.config);
+      setAdditionalItems(draft.additionalItems || []);
+      setAdditionalItemsNotes(draft.additionalItemsNotes || '');
+      setUnitPrices(mergeWithBaselinePrices(draft.unitPrices, draft.additionalItems));
+      setPriceSources(mergeWithBaselineSources(draft.priceSources));
+      setCurrentSaveId(draft.saveId);
+      const matchingSaved = existingSaved.find((b) => b.saveId === draft.saveId);
+      if (matchingSaved) {
+        setLastSavedAt(matchingSaved.savedAt);
+        setHasUnsavedChanges(matchingSaved.savedAt !== draft.savedAt);
+      } else {
+        setLastSavedAt(null);
+        setHasUnsavedChanges(true);
+      }
+    }
+
+    didHydrateRef.current = true;
   }, []);
 
-  const handlePriceChange = (id: string, value: string) => {
-    const parsed = parseFloat(value);
+  // Auto-save working draft to localStorage & track unsaved progress
+  useEffect(() => {
+    if (!didHydrateRef.current) return;
+    const payload = buildCurrentBidPayload();
+    saveWorkingDraft(payload);
+
+    if (skipNextChangeTrackingRef.current) {
+      skipNextChangeTrackingRef.current = false;
+      return;
+    }
+    setHasUnsavedChanges(true);
+  }, [jobInfo, config, unitPrices, priceSources, additionalItems, additionalItemsNotes]);
+
+  const showNoticeToast = (message: string) => {
+    setPrintSuccessNotice(message);
+    setTimeout(() => setPrintSuccessNotice(null), 4000);
+  };
+
+  const copyTextToClipboard = async (text: string, successMessage: string) => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+      setShareFeedback({ type: 'success', message: successMessage });
+      showNoticeToast(successMessage);
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+        setShareFeedback({ type: 'success', message: successMessage });
+        showNoticeToast(successMessage);
+      } catch {
+        setShareFeedback({
+          type: 'error',
+          message: 'Could not copy automatically. Download the .chyba.json file instead.',
+        });
+      }
+    }
+  };
+
+  const handleSaveBid = (asNewCopy = false) => {
+    const targetId = asNewCopy ? createSaveId() : currentSaveId;
+    const nowIso = new Date().toISOString();
+    const payload = buildCurrentBidPayload(targetId, nowIso);
+    const updated = upsertSavedBid(payload);
+    saveWorkingDraft(payload);
+
+    setCurrentSaveId(targetId);
+    setSavedBids(updated);
+    setLastSavedAt(nowIso);
+    setHasUnsavedChanges(false);
+    setSharedBidBanner(null);
+
+    const msg = asNewCopy ? `Saved new bid copy "${payload.label}"` : `Saved progress for "${payload.label}"`;
+    setShareFeedback({ type: 'success', message: msg });
+    showNoticeToast(msg);
+  };
+
+  const applyLoadedBidPayload = (bid: SavedBidPayload, saveIdToUse: string, isSavedLocally: boolean) => {
+    skipNextChangeTrackingRef.current = true;
+    setJobInfo(bid.jobInfo);
+    setConfig(bid.config);
+    setAdditionalItems(bid.additionalItems || []);
+    setAdditionalItemsNotes(bid.additionalItemsNotes || '');
+    setUnitPrices(mergeWithBaselinePrices(bid.unitPrices, bid.additionalItems));
+    setPriceSources(mergeWithBaselineSources(bid.priceSources));
+    setCurrentSaveId(saveIdToUse);
+    setLastSavedAt(isSavedLocally ? bid.savedAt : null);
+    setHasUnsavedChanges(!isSavedLocally);
+    setAiPriceMeta({});
+    setPriceCheckBanner(null);
+  };
+
+  const handleLoadSavedBid = (bid: SavedBidPayload) => {
+    applyLoadedBidPayload(bid, bid.saveId, true);
+    saveWorkingDraft(bid);
+    setSharedBidBanner(null);
+    setShowSaveShareModal(false);
+    showNoticeToast(`Loaded saved bid "${bid.label}"`);
+  };
+
+  const handleDeleteSavedBid = (saveId: string) => {
+    const updated = deleteSavedBid(saveId);
+    setSavedBids(updated);
+    if (saveId === currentSaveId) {
+      setLastSavedAt(null);
+      setHasUnsavedChanges(true);
+    }
+    setShareFeedback({ type: 'success', message: 'Removed bid from Saved Bids.' });
+  };
+
+  const handleCopyShareLink = (bid?: SavedBidPayload) => {
+    const payload = bid || buildCurrentBidPayload();
+    const url = buildBidShareUrl(payload);
+    void copyTextToClipboard(url, `Copied shareable link for "${payload.label}"!`);
+  };
+
+  const handleCopyShareCode = (bid?: SavedBidPayload) => {
+    const payload = bid || buildCurrentBidPayload();
+    const code = encodeBidShareCode(payload);
+    void copyTextToClipboard(code, `Copied CHYBA1 share code for "${payload.label}"!`);
+  };
+
+  const handleDownloadBidFile = (bid?: SavedBidPayload) => {
+    const payload = bid || buildCurrentBidPayload();
+    const json = JSON.stringify(payload, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    const safeProjectId = (payload.jobInfo.projectId || 'CHYBA_Bid').replace(/[^a-zA-Z0-9_-]/g, '_');
+    link.href = url;
+    link.download = `${safeProjectId}_CHYBA_Bid.chyba.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    const msg = `Downloaded ${safeProjectId}_CHYBA_Bid.chyba.json`;
+    setShareFeedback({ type: 'success', message: msg });
+    showNoticeToast(msg);
+  };
+
+  const importDecodedBid = (imported: SavedBidPayload) => {
+    const collides = savedBids.some((b) => b.saveId === imported.saveId);
+    const assignedId = collides ? createSaveId() : imported.saveId;
+    const savedNow = new Date().toISOString();
+    const storedPayload: SavedBidPayload = {
+      ...imported,
+      saveId: assignedId,
+      savedAt: savedNow,
+    };
+
+    const updated = upsertSavedBid(storedPayload);
+    setSavedBids(updated);
+    applyLoadedBidPayload(storedPayload, assignedId, true);
+    saveWorkingDraft(storedPayload);
+    setImportText('');
+    setSharedBidBanner(null);
+    setShareFeedback({ type: 'success', message: `Imported and saved "${storedPayload.label}".` });
+    showNoticeToast(`Imported shared bid "${storedPayload.label}"`);
+  };
+
+  const handleImportFromText = () => {
+    const decoded = decodeSharedBidInput(importText);
+    if (!decoded.ok) {
+      setShareFeedback({ type: 'error', message: decoded.error });
+      return;
+    }
+    importDecodedBid(decoded.payload);
+  };
+
+  const handleImportFromFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    try {
+      const content = await file.text();
+      const decoded = decodeSharedBidInput(content);
+      if (!decoded.ok) {
+        setShareFeedback({ type: 'error', message: decoded.error });
+        return;
+      }
+      importDecodedBid(decoded.payload);
+    } catch {
+      setShareFeedback({ type: 'error', message: 'Unable to read the selected bid file.' });
+    }
+  };
+
+  const handleAddAdditionalItem = (preset?: Partial<Omit<AdditionalSupplierItem, 'id'>>) => {
+    const id = createAdditionalItemId();
+    const newItem: AdditionalSupplierItem = {
+      id,
+      name: '',
+      sku: '',
+      description: '',
+      quantity: 1,
+      uom: 'EA',
+      unitPrice: 0,
+      ...preset,
+    };
+    setAdditionalItems((prev) => [...prev, newItem]);
     setUnitPrices((prev) => ({
       ...prev,
-      [id]: isNaN(parsed) ? 0 : Math.max(0, parsed),
+      [id]: newItem.unitPrice,
+    }));
+    setPriceSources((prev) => ({
+      ...prev,
+      [id]: preset ? 'baseline' : 'manual',
     }));
   };
 
+  const handleUpdateAdditionalItem = (id: string, patch: Partial<AdditionalSupplierItem>) => {
+    setAdditionalItems((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    );
+    if (patch.unitPrice !== undefined) {
+      const cleanPrice = Number.isFinite(patch.unitPrice) ? Math.max(0, patch.unitPrice) : 0;
+      setUnitPrices((prev) => ({
+        ...prev,
+        [id]: cleanPrice,
+      }));
+      setPriceSources((prev) => ({
+        ...prev,
+        [id]: 'manual',
+      }));
+    }
+  };
+
+  const handleRemoveAdditionalItem = (id: string) => {
+    setAdditionalItems((prev) => prev.filter((item) => item.id !== id));
+    setUnitPrices((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setPriceSources((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setAiPriceMeta((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handlePriceChange = (id: string, value: string) => {
+    const parsed = parseFloat(value);
+    const cleanValue = isNaN(parsed) ? 0 : Math.max(0, parsed);
+    setUnitPrices((prev) => ({
+      ...prev,
+      [id]: cleanValue,
+    }));
+    setPriceSources((prev) => ({
+      ...prev,
+      [id]: 'manual',
+    }));
+    setAdditionalItems((prev) =>
+      prev.some((item) => item.id === id)
+        ? prev.map((item) => (item.id === id ? { ...item, unitPrice: cleanValue } : item))
+        : prev,
+    );
+  };
+
   const resetToBaseline = () => {
-    setUnitPrices({ ...DEFAULT_BASELINE_PRICES });
+    setUnitPrices((prev) => ({
+      ...prev,
+      ...DEFAULT_BASELINE_PRICES,
+    }));
+    setPriceSources((prev) => ({
+      ...prev,
+      ...buildDefaultPriceSources(),
+    }));
+    setAiPriceMeta((prev) => {
+      const next: Record<string, LowesPriceResult> = {};
+      additionalItems.forEach((item) => {
+        if (prev[item.id]) next[item.id] = prev[item.id];
+      });
+      return next;
+    });
+    setPriceCheckBanner(null);
   };
 
   const clearPricesForPhone = () => {
     const blank: Record<string, number> = {};
+    const blankSources: Record<string, PriceSourceTag> = {};
     Object.keys(DEFAULT_BASELINE_PRICES).forEach((k) => {
       blank[k] = 0;
+      blankSources[k] = 'manual';
+    });
+    additionalItems.forEach((item) => {
+      blank[item.id] = 0;
+      blankSources[item.id] = 'manual';
     });
     setUnitPrices(blank);
+    setPriceSources(blankSources);
+    setAdditionalItems((prev) => prev.map((item) => ({ ...item, unitPrice: 0 })));
+    setAiPriceMeta({});
+    setPriceCheckBanner(null);
   };
 
   const applyPreset = (preset: 'garden8x10' | 'standard10x12' | 'heavyDuty12x16') => {
@@ -1089,17 +1312,42 @@ export default function App() {
       });
     }
 
-    return items.map((item) => {
-      const hd = HOME_DEPOT_CATALOG[item.id];
-      const encodedQuery = encodeURIComponent(item.name.replace(/#2|\(Runners\)|\(Bands\)|\(Pairs 24" O\.C\.\)/g, '').trim());
+    const standardItems: MaterialItem[] = items.map((item) => {
+      const lowes = resolveLowesProduct(item, config);
       return {
         ...item,
-        homeDepotUrl: hd?.url || `https://www.homedepot.com/s/${encodedQuery}`,
-        homeDepotModel: hd?.sku || item.spec,
-        homeDepotTitle: hd?.title || item.name,
+        lowesUrl: lowes.url,
+        lowesModel: lowes.sku,
+        lowesTitle: lowes.title,
+        lowesSearchQuery: lowes.searchQuery,
       };
     });
-  }, [config]);
+
+    const customItems: MaterialItem[] = additionalItems.map((custom) => {
+      const trimmedName = custom.name.trim() || 'Additional Supplier Item';
+      const trimmedSku = custom.sku.trim();
+      const trimmedDesc = custom.description.trim();
+      const searchQuery = [custom.name.trim(), trimmedSku].filter(Boolean).join(' ') || 'building materials';
+      const url = custom.customUrl?.trim() || buildLowesSearchUrl(searchQuery);
+      return {
+        id: custom.id,
+        category: 6,
+        categoryTitle: '6. Additional Supplier & Optional Items',
+        name: trimmedName,
+        spec: trimmedDesc || (trimmedSku ? `Supplier Item #${trimmedSku}` : 'Optional supplier line item'),
+        quantity: Math.max(0, custom.quantity),
+        uom: custom.uom,
+        defaultPrice: Math.max(0, custom.unitPrice),
+        explanation: 'Custom supplier item added in Section 6',
+        lowesUrl: url,
+        lowesModel: trimmedSku || 'Custom Item',
+        lowesTitle: trimmedName,
+        lowesSearchQuery: searchQuery,
+      };
+    });
+
+    return [...standardItems, ...customItems];
+  }, [config, additionalItems]);
 
   // Financial Calculations
   const financials = useMemo(() => {
@@ -1140,6 +1388,7 @@ export default function App() {
       3: { title: '3. Sheathing, Siding & Trim', items: [] },
       4: { title: '4. Roofing & Weather Barrier', items: [] },
       5: { title: '5. Hardware, Fasteners & Finishes', items: [] },
+      6: { title: '6. Additional Supplier & Optional Items', items: [] },
     };
 
     takeoffItems.forEach((item) => {
@@ -1153,6 +1402,249 @@ export default function App() {
 
   const isDoubleDoorSelected =
     config.doorType === '60" Shop-Built Double Doors' || config.doorType === '72" Shop-Built Double Doors';
+
+  // --- LOWE'S AI PRICE CHECK HANDLERS ---
+  const formatPriceSourceLabel = (source: PriceSourceTag | undefined): string => {
+    switch (source) {
+      case 'ai_redding':
+        return "AI Estimate (Redding #1926)";
+      case 'ai_estimate':
+        return "AI Estimate (Lowe's)";
+      case 'ai_market':
+        return 'AI Market Estimate (Grounded)';
+      case 'manual':
+        return 'Manual';
+      case 'baseline':
+      default:
+        return 'Baseline';
+    }
+  };
+
+  const requestLowesPricingBatch = async (
+    batchItems: MaterialItem[],
+    forceRefresh: boolean,
+  ): Promise<LowesPricingApiResponse> => {
+    const payloadItems: LowesPriceLookupItemInput[] = batchItems.map((item) => ({
+      id: item.id,
+      name: item.name,
+      spec: item.spec,
+      uom: item.uom,
+      searchQuery: item.lowesSearchQuery || item.name,
+      currentPrice: unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice,
+    }));
+
+    const res = await fetch('/api/lowes-pricing', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: payloadItems, forceRefresh }),
+    });
+
+    const data = (await res.json()) as LowesPricingApiResponse | LowesPricingApiError;
+    if (!res.ok) {
+      const apiErr = data as LowesPricingApiError;
+      const err = new Error(apiErr.error || `Request failed with status ${res.status}`) as Error & {
+        code?: LowesPricingApiError['code'];
+        actionUrl?: string;
+        status?: number;
+      };
+      err.code = apiErr.code;
+      err.actionUrl = apiErr.actionUrl;
+      err.status = res.status;
+      throw err;
+    }
+
+    return data as LowesPricingApiResponse;
+  };
+
+  const applyLowesPriceResults = (results: LowesPriceResult[]) => {
+    setAiPriceMeta((prev) => {
+      const next = { ...prev };
+      results.forEach((r) => {
+        next[r.id] = r;
+      });
+      return next;
+    });
+
+    setUnitPrices((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      results.forEach((r) => {
+        if (r.unitPrice !== null) {
+          next[r.id] = r.unitPrice;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
+    setPriceSources((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      results.forEach((r) => {
+        if (r.unitPrice !== null) {
+          next[r.id] =
+            r.priceBasis === 'store_redding_1926'
+              ? 'ai_redding'
+              : r.priceBasis === 'regional_retail_estimate'
+                ? 'ai_market'
+                : 'ai_estimate';
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
+    const resultById = new Map<string, LowesPriceResult>();
+    results.forEach((r) => resultById.set(r.id, r));
+    setAdditionalItems((prev) => {
+      let changed = false;
+      const updated = prev.map((item) => {
+        const res = resultById.get(item.id);
+        if (!res) return item;
+        const nextPrice = res.unitPrice !== null ? res.unitPrice : item.unitPrice;
+        const nextUrl = res.productUrl || item.customUrl;
+        const nextSku = !item.sku.trim() && res.itemNumber ? res.itemNumber : item.sku;
+        if (nextPrice !== item.unitPrice || nextUrl !== item.customUrl || nextSku !== item.sku) {
+          changed = true;
+          return {
+            ...item,
+            unitPrice: nextPrice,
+            sku: nextSku,
+            ...(nextUrl ? { customUrl: nextUrl } : {}),
+          };
+        }
+        return item;
+      });
+      return changed ? updated : prev;
+    });
+  };
+
+  const handleCheckSingleItemPrice = async (item: MaterialItem, forceRefresh = false) => {
+    if (isCheckingAllPrices || checkingItemIds[item.id]) return;
+
+    setCheckingItemIds((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const response = await requestLowesPricingBatch([item], forceRefresh);
+      applyLowesPriceResults(response.results);
+      const result = response.results[0];
+
+      if (result && result.unitPrice !== null) {
+        setPriceCheckBanner({
+          type: 'success',
+          title: `Updated ${item.name} → $${result.unitPrice.toFixed(2)} / ${item.uom}`,
+          message: `${result.matchedProduct}${result.notes ? ` — ${result.notes}` : ''} (${response.disclaimer})`,
+          sources: response.sources,
+          modelUsed: response.modelUsed,
+          checkedAt: response.checkedAt,
+        });
+      } else {
+        setPriceCheckBanner({
+          type: 'warning',
+          title: `No live Lowe's price matched for ${item.name}`,
+          message: `${result?.notes || 'Existing unit price was kept unchanged.'} Use the Lowe's link to verify at Redding Store #1926.`,
+          sources: response.sources,
+          modelUsed: response.modelUsed,
+          checkedAt: response.checkedAt,
+        });
+      }
+    } catch (err) {
+      const typedErr = err as Error & { code?: string; actionUrl?: string };
+      setPriceCheckBanner({
+        type: 'error',
+        title:
+          typedErr.code === 'SEARCH_GROUNDING_QUOTA_EXCEEDED'
+            ? 'Google Search Grounding Quota Exceeded'
+            : 'AI Price Check Unavailable',
+        message: typedErr.message || "Unable to retrieve Lowe's pricing right now.",
+        actionUrl: typedErr.actionUrl,
+      });
+    } finally {
+      setCheckingItemIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
+  };
+
+  const handleCheckAllLowesPrices = async (forceRefresh = false) => {
+    if (isCheckingAllPrices || categorizedItems.length === 0) return;
+
+    setIsCheckingAllPrices(true);
+    setPriceCheckBanner(null);
+
+    let updatedCount = 0;
+    let notFoundCount = 0;
+    let lastModelUsed = '';
+    let lastCheckedAt = new Date().toISOString();
+    let disclaimer = '';
+    const sourceMap = new Map<string, LowesPriceSource>();
+
+    const MAX_BATCH_SIZE = 12;
+    const batches: Array<{ title: string; items: MaterialItem[] }> = [];
+    categorizedItems.forEach((cat) => {
+      for (let offset = 0; offset < cat.items.length; offset += MAX_BATCH_SIZE) {
+        batches.push({
+          title: cat.title,
+          items: cat.items.slice(offset, offset + MAX_BATCH_SIZE),
+        });
+      }
+    });
+
+    try {
+      for (let i = 0; i < batches.length; i++) {
+        const batch = batches[i];
+        setPriceCheckProgress(`Checking Batch ${i + 1}/${batches.length}: ${batch.title}...`);
+
+        const response = await requestLowesPricingBatch(batch.items, forceRefresh);
+        applyLowesPriceResults(response.results);
+
+        lastModelUsed = response.modelUsed;
+        lastCheckedAt = response.checkedAt;
+        disclaimer = response.disclaimer;
+
+        response.results.forEach((r) => {
+          if (r.unitPrice !== null) {
+            updatedCount += 1;
+          } else {
+            notFoundCount += 1;
+          }
+        });
+        response.sources.forEach((s) => {
+          if (!sourceMap.has(s.url)) sourceMap.set(s.url, s);
+        });
+      }
+
+      setPriceCheckBanner({
+        type: updatedCount > 0 ? 'success' : 'warning',
+        title: `Lowe's AI Price Check Complete (${updatedCount} updated${notFoundCount > 0 ? `, ${notFoundCount} unchanged` : ''})`,
+        message:
+          disclaimer ||
+          "AI price estimates are grounded in Google Search results and should be confirmed at Lowe's Redding Store #1926 Pro Desk.",
+        sources: Array.from(sourceMap.values()),
+        modelUsed: lastModelUsed,
+        checkedAt: lastCheckedAt,
+      });
+    } catch (err) {
+      const typedErr = err as Error & { code?: string; actionUrl?: string };
+      setPriceCheckBanner({
+        type: 'error',
+        title:
+          typedErr.code === 'SEARCH_GROUNDING_QUOTA_EXCEEDED'
+            ? 'Google Search Grounding Quota Exceeded'
+            : 'AI Price Check Interrupted',
+        message:
+          updatedCount > 0
+            ? `${updatedCount} items updated before interruption: ${typedErr.message}`
+            : typedErr.message || "Unable to complete Lowe's AI price check.",
+        actionUrl: typedErr.actionUrl,
+        sources: Array.from(sourceMap.values()),
+      });
+    } finally {
+      setIsCheckingAllPrices(false);
+      setPriceCheckProgress(null);
+    }
+  };
 
   // --- PRINT & EXPORT HANDLERS ---
   const handleOpenPrintModal = () => {
@@ -1178,11 +1670,14 @@ export default function App() {
 
   // Generate self-contained printable HTML document with embedded CSS and styling
   const generatePrintableHtmlDocument = () => {
+    const formattedSiteAddress = formatSiteAddress(jobInfo);
+    const trimmedNotes = jobInfo.notes.trim();
+    const trimmedAdditionalNotes = additionalItemsNotes.trim();
     const rowsHtml = categorizedItems.map((cat) => {
       const headerRow = `
         <tr style="background:#e2e8f0;font-weight:bold;">
           <td colspan="5" style="border:1px solid #000;padding:5px 8px;text-transform:uppercase;font-size:11px;">
-            ${cat.title}
+            ${escapeHtml(cat.title)}
           </td>
         </tr>
       `;
@@ -1195,14 +1690,14 @@ export default function App() {
         return `
           <tr>
             <td style="border:1px solid #333;padding:4px 6px;">
-              <div style="font-weight:600;color:#000;">${item.name}</div>
-              <div style="font-size:10px;color:#444;">${item.spec}</div>
+              <div style="font-weight:600;color:#000;">${escapeHtml(item.name)}</div>
+              <div style="font-size:10px;color:#444;">${escapeHtml(item.spec)}</div>
             </td>
             <td style="border:1px solid #333;padding:4px 6px;text-align:center;font-family:monospace;font-weight:bold;">
               ${item.quantity}
             </td>
             <td style="border:1px solid #333;padding:4px 6px;text-align:center;font-family:monospace;">
-              ${item.uom}
+              ${escapeHtml(item.uom)}
             </td>
             <td style="border:1px solid #333;padding:4px 6px;text-align:right;font-family:monospace;">
               ${priceText}
@@ -1217,11 +1712,18 @@ export default function App() {
       return headerRow + itemRows;
     }).join('');
 
+    const notesSectionHtml = trimmedNotes
+      ? `<div style="margin-top:8px;border:1px solid #94a3b8;background:#fffbeb;padding:6px 8px;font-size:10.5px;white-space:pre-wrap;"><strong>PROJECT / BID NOTES:</strong><br/>${escapeHtml(trimmedNotes)}</div>`
+      : '';
+    const additionalNotesSectionHtml = trimmedAdditionalNotes
+      ? `<div style="margin-top:6px;border:1px solid #93c5fd;background:#eff6ff;padding:6px 8px;font-size:10.5px;white-space:pre-wrap;"><strong>ADDITIONAL ITEMS NOTES:</strong><br/>${escapeHtml(trimmedAdditionalNotes)}</div>`
+      : '';
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>CHYBA Takeoff Sheet - ${jobInfo.projectId}</title>
+  <title>CHYBA Takeoff Sheet - ${escapeHtml(jobInfo.projectId)}</title>
   <style>
     @page { size: portrait; margin: 10mm; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #000; background: #fff; margin: 0; padding: 12px; font-size: 11px; }
@@ -1252,23 +1754,27 @@ export default function App() {
         </div>
       </div>
       <div style="text-align:right;font-family:monospace;font-size:11px;">
-        <div style="font-weight:bold;">JOB CODE: ${jobInfo.projectId}</div>
-        <div>DATE: ${jobInfo.quoteDate}</div>
+        <div style="font-weight:bold;">JOB CODE: ${escapeHtml(jobInfo.projectId)}</div>
+        <div>DATE: ${escapeHtml(jobInfo.quoteDate)}</div>
       </div>
     </div>
 
     <div class="grid">
       <div>
-        <strong>CUSTOMER NAME:</strong>
-        <div>${jobInfo.customerName || '—'}</div>
+        <strong>CUSTOMER / CLIENT:</strong>
+        <div>${escapeHtml(jobInfo.customerName || '—')}</div>
+        ${jobInfo.customerPhone ? `<div style="font-size:10px;color:#334155;">Tel: ${escapeHtml(jobInfo.customerPhone)}</div>` : ''}
+        ${jobInfo.customerEmail ? `<div style="font-size:10px;color:#334155;">${escapeHtml(jobInfo.customerEmail)}</div>` : ''}
+        ${formattedSiteAddress ? `<div style="font-size:10px;color:#334155;margin-top:2px;">Site: ${escapeHtml(formattedSiteAddress)}</div>` : ''}
       </div>
       <div>
         <strong>STUDENT ESTIMATOR:</strong>
-        <div>${jobInfo.estimatorName || '—'}</div>
+        <div>${escapeHtml(jobInfo.estimatorName || '—')}</div>
+        ${jobInfo.instructorName ? `<div style="font-size:10px;color:#334155;margin-top:2px;">Instructor: ${escapeHtml(jobInfo.instructorName)}</div>` : ''}
       </div>
       <div>
         <strong>LUMBER SUPPLIER:</strong>
-        <div>${jobInfo.supplierName || '—'}</div>
+        <div>${escapeHtml(jobInfo.supplierName || '—')}</div>
       </div>
       <div>
         <strong>COUNTER SALES REP:</strong>
@@ -1277,8 +1783,10 @@ export default function App() {
     </div>
 
     <div style="margin-top:8px;padding-top:6px;border-top:1px solid #000;background:#f8fafc;padding:5px;font-family:monospace;font-size:10.5px;">
-      <strong>BUILD SPECIFICATION:</strong> ${config.width}'W × ${config.length}'L × ${config.wallHeight}'H &middot; ${config.roofStyle} Roof (${config.roofPitch}/12 pitch) &middot; ${config.buildModel} &middot; Foundation: ${config.foundationType}
+      <strong>BUILD SPECIFICATION:</strong> ${config.width}'W × ${config.length}'L × ${config.wallHeight}'H &middot; ${escapeHtml(config.roofStyle)} Roof (${config.roofPitch}/12 pitch) &middot; ${escapeHtml(config.buildModel)} &middot; Foundation: ${escapeHtml(config.foundationType)}
     </div>
+    ${notesSectionHtml}
+    ${additionalNotesSectionHtml}
   </div>
 
   <table>
@@ -1349,9 +1857,16 @@ export default function App() {
   };
 
   const exportCSV = () => {
+    const formattedSiteAddress = formatSiteAddress(jobInfo);
     const headers = [
       'Academy',
       'Job ID',
+      'Customer Name',
+      'Customer Phone',
+      'Customer Email',
+      'Site Address',
+      'Project Notes',
+      'Additional Items Notes',
       'Category',
       'Item Description',
       'Trade Specification',
@@ -1359,15 +1874,24 @@ export default function App() {
       'UOM',
       'Unit Price ($)',
       'Line Total ($)',
-      'Home Depot Product URL',
+      'Price Source',
+      'Lowes Product URL',
       'Calculation Note',
     ];
     const rows = takeoffItems.map((item) => {
       const price = unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice;
       const total = item.quantity * price;
+      const sourceLabel = formatPriceSourceLabel(priceSources[item.id]);
+      const lowesLink = aiPriceMeta[item.id]?.productUrl || item.lowesUrl || '';
       return [
         '"California Heritage YouthBuild Academy (CHYBA)"',
-        `"${jobInfo.projectId}"`,
+        `"${jobInfo.projectId.replace(/"/g, '""')}"`,
+        `"${jobInfo.customerName.replace(/"/g, '""')}"`,
+        `"${jobInfo.customerPhone.replace(/"/g, '""')}"`,
+        `"${jobInfo.customerEmail.replace(/"/g, '""')}"`,
+        `"${formattedSiteAddress.replace(/"/g, '""')}"`,
+        `"${jobInfo.notes.replace(/"/g, '""')}"`,
+        `"${additionalItemsNotes.replace(/"/g, '""')}"`,
         `"${item.categoryTitle}"`,
         `"${item.name.replace(/"/g, '""')}"`,
         `"${item.spec.replace(/"/g, '""')}"`,
@@ -1375,7 +1899,8 @@ export default function App() {
         item.uom,
         price.toFixed(2),
         total.toFixed(2),
-        `"${item.homeDepotUrl || ''}"`,
+        `"${sourceLabel}"`,
+        `"${lowesLink}"`,
         `"${item.explanation.replace(/"/g, '""')}"`,
       ].join(',');
     });
@@ -1414,12 +1939,43 @@ export default function App() {
           {/* Action buttons */}
           <div className="flex items-center gap-2 sm:gap-3">
             <button
+              onClick={() => handleSaveBid(false)}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer relative"
+              title={lastSavedAt ? `Last saved ${new Date(lastSavedAt).toLocaleString()}` : 'Save progress on the working bid'}
+            >
+              {hasUnsavedChanges ? (
+                <span className="w-2 h-2 rounded-full bg-[#F4B323]" title="Unsaved changes" />
+              ) : (
+                <Check className="w-3.5 h-3.5 text-emerald-300" />
+              )}
+              <Save className="w-3.5 h-3.5 text-[#F4B323]" />
+              <span className="hidden sm:inline">Save Bid</span>
+            </button>
+
+            <button
+              onClick={() => {
+                setShareFeedback(null);
+                setShowSaveShareModal(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer"
+              title="Manage saved bids, share working bid data, or import a shared bid"
+            >
+              <Share2 className="w-3.5 h-3.5 text-sky-300" />
+              <span className="hidden md:inline">Saved / Share</span>
+              {savedBids.length > 0 && (
+                <span className="bg-[#F4B323] text-[#4A0B14] font-bold text-[10px] px-1.5 py-0.2 rounded-full leading-tight">
+                  {savedBids.length}
+                </span>
+              )}
+            </button>
+
+            <button
               onClick={() => setShowCallGuideModal(true)}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-amber-200 border border-amber-300/30 rounded-lg transition-colors cursor-pointer"
               title="Lumberyard phone script and trade questions"
             >
               <PhoneCall className="w-3.5 h-3.5 text-[#F4B323]" />
-              <span className="hidden md:inline">Calling Script</span>
+              <span className="hidden lg:inline">Calling Script</span>
             </button>
 
             <button
@@ -1428,7 +1984,7 @@ export default function App() {
               title="Export Bill of Materials as CSV"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
-              <span className="hidden sm:inline">Export CSV</span>
+              <span className="hidden lg:inline">Export CSV</span>
             </button>
 
             {/* Prominent Print Takeoff Sheet Button */}
@@ -1444,11 +2000,36 @@ export default function App() {
         </div>
       </header>
 
-      {/* Notification Toast for Print feedback */}
+      {/* Notification Toast for Save / Share / Print feedback */}
       {printSuccessNotice && (
         <div className="no-print bg-emerald-800 text-white px-4 py-2 text-center text-xs font-medium flex items-center justify-center gap-2 shadow-sm">
           <CheckCircle2 className="w-4 h-4 text-emerald-300" />
           <span>{printSuccessNotice}</span>
+        </div>
+      )}
+
+      {/* Shared Bid Loaded Banner */}
+      {sharedBidBanner && (
+        <div className="no-print bg-blue-900 text-white px-4 py-2 text-xs font-medium flex flex-wrap items-center justify-center gap-3 shadow-sm">
+          <div className="flex items-center gap-2">
+            <Share2 className="w-4 h-4 text-sky-300 shrink-0" />
+            <span>{sharedBidBanner}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => handleSaveBid(false)}
+              className="px-2.5 py-1 rounded bg-[#F4B323] hover:bg-[#e0a218] text-[#4A0B14] font-bold text-[11px] cursor-pointer"
+            >
+              Save Copy Now
+            </button>
+            <button
+              onClick={() => setSharedBidBanner(null)}
+              className="text-blue-200 hover:text-white p-0.5 cursor-pointer"
+              title="Dismiss notice"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1509,10 +2090,22 @@ export default function App() {
 
             {/* CARD 1: Job Info */}
             <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                <Building2 className="w-4 h-4 text-[#7E1524]" />
-                1. Job Information &amp; Bid Metadata
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-[#7E1524]" />
+                  1. Job Information &amp; Bid Metadata
+                </h3>
+                <span
+                  className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                    hasUnsavedChanges
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  }`}
+                >
+                  {hasUnsavedChanges ? 'Unsaved edits' : 'Saved'}
+                </span>
+              </div>
+
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block text-slate-600 font-medium mb-1">Project ID / Job Code</label>
@@ -1533,16 +2126,102 @@ export default function App() {
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label className="block text-slate-600 font-medium mb-1">Customer / Client</label>
-                  <input
-                    type="text"
-                    value={jobInfo.customerName}
-                    onChange={(e) => setJobInfo({ ...jobInfo, customerName: e.target.value })}
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
-                    placeholder="Client name"
-                  />
+
+                {/* Customer / Client Contact & Job Site */}
+                <div className="col-span-2 pt-2 border-t border-slate-100 space-y-2.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#7E1524]">
+                    Customer / Client Contact &amp; Job Site
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="col-span-2">
+                      <label className="block text-slate-600 font-medium mb-1">Customer / Client Name</label>
+                      <input
+                        type="text"
+                        value={jobInfo.customerName}
+                        onChange={(e) => setJobInfo({ ...jobInfo, customerName: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                        placeholder="Client full name or organization"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-600 font-medium mb-1 flex items-center gap-1">
+                        <Phone className="w-3 h-3 text-slate-400" />
+                        <span>Customer Phone</span>
+                      </label>
+                      <input
+                        type="tel"
+                        value={jobInfo.customerPhone}
+                        onChange={(e) => setJobInfo({ ...jobInfo, customerPhone: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                        placeholder="(530) 555-0199"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-slate-600 font-medium mb-1 flex items-center gap-1">
+                        <Mail className="w-3 h-3 text-slate-400" />
+                        <span>Customer Email</span>
+                      </label>
+                      <input
+                        type="email"
+                        value={jobInfo.customerEmail}
+                        onChange={(e) => setJobInfo({ ...jobInfo, customerEmail: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                        placeholder="client@example.com"
+                      />
+                    </div>
+
+                    <div className="col-span-2">
+                      <label className="block text-slate-600 font-medium mb-1 flex items-center gap-1">
+                        <MapPin className="w-3 h-3 text-slate-400" />
+                        <span>Job Site Street Address</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={jobInfo.siteAddress}
+                        onChange={(e) => setJobInfo({ ...jobInfo, siteAddress: e.target.value })}
+                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                        placeholder="e.g. 1234 Shasta View Dr"
+                      />
+                    </div>
+
+                    <div className="col-span-2 grid grid-cols-12 gap-2">
+                      <div className="col-span-6">
+                        <label className="block text-slate-600 font-medium mb-1">City</label>
+                        <input
+                          type="text"
+                          value={jobInfo.siteCity}
+                          onChange={(e) => setJobInfo({ ...jobInfo, siteCity: e.target.value })}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                          placeholder="Redding"
+                        />
+                      </div>
+                      <div className="col-span-2">
+                        <label className="block text-slate-600 font-medium mb-1">State</label>
+                        <input
+                          type="text"
+                          value={jobInfo.siteState}
+                          onChange={(e) => setJobInfo({ ...jobInfo, siteState: e.target.value })}
+                          className="w-full px-2 py-1.5 border border-slate-300 rounded uppercase focus:border-[#7E1524] focus:outline-none"
+                          placeholder="CA"
+                        />
+                      </div>
+                      <div className="col-span-4">
+                        <label className="block text-slate-600 font-medium mb-1">ZIP</label>
+                        <input
+                          type="text"
+                          value={jobInfo.siteZip}
+                          onChange={(e) => setJobInfo({ ...jobInfo, siteZip: e.target.value })}
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono focus:border-[#7E1524] focus:outline-none"
+                          placeholder="96002"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
+
                 <div>
                   <label className="block text-slate-600 font-medium mb-1">Student Estimator</label>
                   <input
@@ -1553,6 +2232,16 @@ export default function App() {
                     placeholder="Student name"
                   />
                 </div>
+                <div>
+                  <label className="block text-slate-600 font-medium mb-1">Trades Instructor</label>
+                  <input
+                    type="text"
+                    value={jobInfo.instructorName}
+                    onChange={(e) => setJobInfo({ ...jobInfo, instructorName: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
+                    placeholder="Instructor name"
+                  />
+                </div>
                 <div className="col-span-2">
                   <label className="block text-slate-600 font-medium mb-1">Supplier / Lumberyard Pro Desk</label>
                   <input
@@ -1560,8 +2249,52 @@ export default function App() {
                     value={jobInfo.supplierName}
                     onChange={(e) => setJobInfo({ ...jobInfo, supplierName: e.target.value })}
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none"
-                    placeholder="e.g. Meeks Lumber, 84 Lumber, ProBuild"
+                    placeholder="e.g. Lowe's Redding #1926 Pro Desk, Meeks Lumber, 84 Lumber"
                   />
+                </div>
+
+                <div className="col-span-2">
+                  <label className="block text-slate-600 font-medium mb-1 flex items-center gap-1">
+                    <StickyNote className="w-3 h-3 text-[#7E1524]" />
+                    <span>Project / Bid Notes</span>
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={jobInfo.notes}
+                    onChange={(e) => setJobInfo({ ...jobInfo, notes: e.target.value })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded focus:border-[#7E1524] focus:outline-none resize-y"
+                    placeholder="Gate/trailer clearance, delivery access, paint color, shingle color, or special customer requests..."
+                  />
+                </div>
+              </div>
+
+              {/* Save / Share Progress Footer Strip */}
+              <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-500">
+                  {lastSavedAt
+                    ? `Saved ${new Date(lastSavedAt).toLocaleString()}`
+                    : 'Auto-saved working draft in browser'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveBid(false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#7E1524] hover:bg-[#68101C] text-white font-semibold cursor-pointer"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>Save Progress</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShareFeedback(null);
+                      setShowSaveShareModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold cursor-pointer"
+                  >
+                    <Share2 className="w-3 h-3" />
+                    <span>Share / Load</span>
+                  </button>
                 </div>
               </div>
             </section>
@@ -1576,57 +2309,56 @@ export default function App() {
               <div className="grid grid-cols-3 gap-3">
                 {/* Width */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Width (ft)</label>
-                  <div className="flex rounded-lg border border-slate-300 p-0.5 bg-slate-50">
+                  <label htmlFor="shed-width" className="block text-xs font-medium text-slate-700 mb-1">
+                    Width (ft)
+                  </label>
+                  <select
+                    id="shed-width"
+                    value={config.width}
+                    onChange={(e) => setConfig({ ...config, width: Number(e.target.value) as ShedWidth })}
+                    className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white focus:border-[#7E1524] focus:outline-none cursor-pointer"
+                  >
                     {([8, 10, 12] as ShedWidth[]).map((w) => (
-                      <button
-                        key={w}
-                        type="button"
-                        onClick={() => setConfig({ ...config, width: w })}
-                        className={`flex-1 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
-                          config.width === w
-                            ? 'bg-[#7E1524] text-white shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {w}&apos;
-                      </button>
+                      <option key={w} value={w}>
+                        {w} ft
+                      </option>
                     ))}
-                  </div>
+                  </select>
                 </div>
 
                 {/* Wall Height */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Wall Height</label>
-                  <div className="flex rounded-lg border border-slate-300 p-0.5 bg-slate-50">
+                  <label htmlFor="shed-wall-height" className="block text-xs font-medium text-slate-700 mb-1">
+                    Wall Height (ft)
+                  </label>
+                  <select
+                    id="shed-wall-height"
+                    value={config.wallHeight}
+                    onChange={(e) => setConfig({ ...config, wallHeight: Number(e.target.value) as WallHeight })}
+                    className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white focus:border-[#7E1524] focus:outline-none cursor-pointer"
+                  >
                     {([7, 8] as WallHeight[]).map((h) => (
-                      <button
-                        key={h}
-                        type="button"
-                        onClick={() => setConfig({ ...config, wallHeight: h })}
-                        className={`flex-1 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
-                          config.wallHeight === h
-                            ? 'bg-[#7E1524] text-white shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {h}&apos; Wall
-                      </button>
+                      <option key={h} value={h}>
+                        {h} ft
+                      </option>
                     ))}
-                  </div>
+                  </select>
                 </div>
 
                 {/* Length */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Length (ft)</label>
+                  <label htmlFor="shed-length" className="block text-xs font-medium text-slate-700 mb-1">
+                    Length (ft)
+                  </label>
                   <select
+                    id="shed-length"
                     value={config.length}
-                    onChange={(e) => setConfig({ ...config, length: parseInt(e.target.value) as ShedLength })}
-                    className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white focus:border-[#7E1524] focus:outline-none"
+                    onChange={(e) => setConfig({ ...config, length: Number(e.target.value) as ShedLength })}
+                    className="w-full px-2.5 py-1.5 text-xs font-bold border border-slate-300 rounded-lg bg-white focus:border-[#7E1524] focus:outline-none cursor-pointer"
                   >
                     {([8, 10, 12, 14, 16, 20] as ShedLength[]).map((l) => (
                       <option key={l} value={l}>
-                        {l} Feet Length
+                        {l} ft
                       </option>
                     ))}
                   </select>
@@ -1808,11 +2540,11 @@ export default function App() {
               )}
             </section>
 
-            {/* CARD 5: Roof System */}
+            {/* CARD 5: Roof Framing, Weather & Ventilation */}
             <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs space-y-3">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
                 <Building2 className="w-4 h-4 text-[#7E1524]" />
-                5. Roof Framing &amp; Weather System
+                5. Roof Framing, Weather &amp; Ventilation
               </h3>
 
               <div className="grid grid-cols-2 gap-3 text-xs">
@@ -1880,20 +2612,13 @@ export default function App() {
                     <option value="Corrugated Metal Panels">Corrugated Metal Panels</option>
                   </select>
                 </div>
-              </div>
-            </section>
 
-            {/* CARD 6: Finishes & Financial Rates */}
-            <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs space-y-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
-                <DollarSign className="w-4 h-4 text-[#7E1524]" />
-                6. Finishes, Ventilation &amp; Financial Rates
-              </h3>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block text-slate-700 font-medium mb-1">Ventilation Package</label>
+                <div className="col-span-2">
+                  <label htmlFor="roof-ventilation" className="block text-slate-700 font-medium mb-1">
+                    Ventilation Package
+                  </label>
                   <select
+                    id="roof-ventilation"
                     value={config.ventilation}
                     onChange={(e) => setConfig({ ...config, ventilation: e.target.value as Ventilation })}
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white focus:border-[#7E1524] focus:outline-none"
@@ -1903,19 +2628,250 @@ export default function App() {
                     <option value="None">None</option>
                   </select>
                 </div>
+              </div>
+            </section>
 
-                <div className="flex items-center pt-5">
-                  <label className="flex items-center gap-2 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={config.primerCaulkPackage}
-                      onChange={(e) => setConfig({ ...config, primerCaulkPackage: e.target.checked })}
-                      className="w-4 h-4 text-[#7E1524] rounded border-slate-300 focus:ring-[#7E1524]"
-                    />
-                    <span className="text-xs font-semibold text-slate-800">
-                      Include Primer, Paint &amp; Caulk
+            {/* CARD 6: Finishes, Additional Supplier Items & Financial Rates */}
+            <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs space-y-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                <DollarSign className="w-4 h-4 text-[#7E1524]" />
+                6. Finishes, Additional Supplier Items &amp; Financial Rates
+              </h3>
+
+              {/* Primer, Paint & Caulk Package + Individual Quick-Add */}
+              <div className="p-3 rounded-lg bg-slate-50/80 border border-slate-200 space-y-2.5">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={config.primerCaulkPackage}
+                    onChange={(e) => setConfig({ ...config, primerCaulkPackage: e.target.checked })}
+                    className="w-4 h-4 text-[#7E1524] rounded border-slate-300 focus:ring-[#7E1524]"
+                  />
+                  <span className="text-xs font-semibold text-slate-800">
+                    Include Primer, Paint &amp; Caulk
+                  </span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500 mr-1">Or add finishes individually:</span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAdditionalItem(INDIVIDUAL_FINISH_PRESETS.primer)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-amber-50 text-[#7E1524] border border-amber-300 font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Primer</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAdditionalItem(INDIVIDUAL_FINISH_PRESETS.paint)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-amber-50 text-[#7E1524] border border-amber-300 font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Paint</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAdditionalItem(INDIVIDUAL_FINISH_PRESETS.caulk)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white hover:bg-amber-50 text-[#7E1524] border border-amber-300 font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Caulk</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Additional Supplier Items (Unlimited) */}
+              <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#004990]">
+                      Additional Supplier Items
                     </span>
+                    <span className="text-[10px] font-mono bg-blue-50 text-[#004990] px-1.5 py-0.5 rounded border border-blue-200">
+                      {additionalItems.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleAddAdditionalItem()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#004990] hover:bg-[#003870] text-white font-bold text-[11px] shadow-2xs cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Supplier Item</span>
+                  </button>
+                </div>
+
+                {additionalItems.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-lg px-3 py-2">
+                    Add unlimited extra items from Lowe&apos;s (e.g., hurricane ties, shelving, solar light, ramp hardware, or individual primer/paint/caulk) with direct store lookup.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {additionalItems.map((custom, idx) => {
+                      const lookupQuery =
+                        [custom.name.trim(), custom.sku.trim()].filter(Boolean).join(' ') || 'building materials';
+                      const storeLookupHref = custom.customUrl?.trim() || buildLowesSearchUrl(lookupQuery);
+                      const matchingTakeoffItem = takeoffItems.find((t) => t.id === custom.id);
+                      const isRowChecking = Boolean(checkingItemIds[custom.id]);
+                      const effectivePrice =
+                        unitPrices[custom.id] !== undefined ? unitPrices[custom.id] : custom.unitPrice;
+
+                      return (
+                        <div
+                          key={custom.id}
+                          className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={custom.name}
+                              onChange={(e) => handleUpdateAdditionalItem(custom.id, { name: e.target.value })}
+                              placeholder={`Item #${idx + 1} name or search term (e.g., Simpson H2.5A Hurricane Tie)`}
+                              className="flex-1 min-w-[160px] px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs font-medium focus:border-[#004990] focus:outline-none"
+                            />
+
+                            <a
+                              href={storeLookupHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[11px] shrink-0"
+                              title="Look up this item at Lowe's Redding Store #1926"
+                            >
+                              <Search className="w-3 h-3" />
+                              <span>Store Lookup</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+
+                            {matchingTakeoffItem && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleCheckSingleItemPrice(matchingTakeoffItem, Boolean(aiPriceMeta[custom.id]))
+                                }
+                                disabled={isCheckingAllPrices || isRowChecking}
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold text-[11px] cursor-pointer disabled:opacity-60 shrink-0"
+                                title="Check grounded Lowe's price via AI"
+                              >
+                                {isRowChecking ? (
+                                  <Loader2 className="w-3 h-3 animate-spin text-[#004990]" />
+                                ) : (
+                                  <Sparkles className="w-3 h-3 text-[#004990]" />
+                                )}
+                                <span>AI Check</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveAdditionalItem(custom.id)}
+                              className="p-1.5 rounded bg-white hover:bg-red-50 text-red-600 border border-red-200 cursor-pointer shrink-0"
+                              title="Remove item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-12 gap-2">
+                            <div className="col-span-3">
+                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">Qty</label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={custom.quantity}
+                                onChange={(e) =>
+                                  handleUpdateAdditionalItem(custom.id, {
+                                    quantity: Math.max(0, parseFloat(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-xs focus:border-[#7E1524] focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="col-span-3">
+                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">Unit</label>
+                              <select
+                                value={custom.uom}
+                                onChange={(e) =>
+                                  handleUpdateAdditionalItem(custom.id, { uom: e.target.value as MaterialUom })
+                                }
+                                className="w-full px-1.5 py-1 border border-slate-300 rounded bg-white font-mono text-xs focus:border-[#7E1524] focus:outline-none"
+                              >
+                                {(['EA', 'SHT', 'BDL', 'ROLL', 'LBS', 'TUB', 'GL'] as MaterialUom[]).map((u) => (
+                                  <option key={u} value={u}>
+                                    {u}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="col-span-3">
+                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">
+                                Unit Price ($)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.05"
+                                value={effectivePrice === 0 ? '' : effectivePrice}
+                                placeholder="0.00"
+                                onChange={(e) =>
+                                  handleUpdateAdditionalItem(custom.id, {
+                                    unitPrice: Math.max(0, parseFloat(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-right text-xs focus:border-[#7E1524] focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="col-span-3">
+                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">
+                                Item # / SKU
+                              </label>
+                              <input
+                                type="text"
+                                value={custom.sku}
+                                onChange={(e) => handleUpdateAdditionalItem(custom.id, { sku: e.target.value })}
+                                placeholder="Optional"
+                                className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-xs focus:border-[#7E1524] focus:outline-none"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <input
+                              type="text"
+                              value={custom.description}
+                              onChange={(e) =>
+                                handleUpdateAdditionalItem(custom.id, { description: e.target.value })
+                              }
+                              placeholder="Item description / note (size, brand, color, finish, or usage)..."
+                              className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white text-[11px] focus:border-[#7E1524] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="additional-items-notes"
+                    className="block text-slate-700 font-medium mb-1 flex items-center gap-1"
+                  >
+                    <StickyNote className="w-3 h-3 text-[#7E1524]" />
+                    <span>Additional Items Description / Notes</span>
                   </label>
+                  <textarea
+                    id="additional-items-notes"
+                    rows={2}
+                    value={additionalItemsNotes}
+                    onChange={(e) => setAdditionalItemsNotes(e.target.value)}
+                    placeholder="Describe optional supplier items, paint/primer colors, special orders, or counter lookup notes..."
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs focus:border-[#7E1524] focus:outline-none resize-y"
+                  />
                 </div>
               </div>
 
@@ -2304,10 +3260,22 @@ export default function App() {
                     <div>
                       <span className="font-bold block text-[10px] uppercase">Customer / Client:</span>
                       <div>{jobInfo.customerName || '—'}</div>
+                      {jobInfo.customerPhone && (
+                        <div className="text-[10px] text-slate-600">Tel: {jobInfo.customerPhone}</div>
+                      )}
+                      {jobInfo.customerEmail && (
+                        <div className="text-[10px] text-slate-600 break-all">{jobInfo.customerEmail}</div>
+                      )}
+                      {formatSiteAddress(jobInfo) && (
+                        <div className="text-[10px] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
+                      )}
                     </div>
                     <div>
                       <span className="font-bold block text-[10px] uppercase">Student Estimator:</span>
                       <div>{jobInfo.estimatorName || '—'}</div>
+                      {jobInfo.instructorName && (
+                        <div className="text-[10px] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
+                      )}
                     </div>
                     <div>
                       <span className="font-bold block text-[10px] uppercase">Lumber Supplier:</span>
@@ -2323,6 +3291,20 @@ export default function App() {
                   <div className="bg-slate-100 p-2 text-xs font-mono border border-slate-300">
                     <strong>BUILD SPECIFICATION:</strong> {config.width}&apos;W × {config.length}&apos;L × {config.wallHeight}&apos;H &middot; {config.roofStyle} Roof ({config.roofPitch}/12 pitch) &middot; {config.buildModel} &middot; Foundation: {config.foundationType}
                   </div>
+
+                  {jobInfo.notes.trim() && (
+                    <div className="bg-amber-50/70 p-2 text-xs border border-amber-300 whitespace-pre-wrap">
+                      <strong className="uppercase text-[10px] block mb-0.5">Project / Bid Notes:</strong>
+                      {jobInfo.notes.trim()}
+                    </div>
+                  )}
+
+                  {additionalItemsNotes.trim() && (
+                    <div className="bg-blue-50/70 p-2 text-xs border border-blue-300 whitespace-pre-wrap">
+                      <strong className="uppercase text-[10px] block mb-0.5">Additional Items Notes:</strong>
+                      {additionalItemsNotes.trim()}
+                    </div>
+                  )}
 
                   {/* Table compact */}
                   <table className="w-full text-left border-collapse text-xs">
@@ -2416,7 +3398,7 @@ export default function App() {
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">Itemized Bill of Materials (BOM)</h3>
                     <p className="text-xs text-slate-500">
-                      Standard trade purchasing units. Click <span className="text-[#D95300] font-semibold">[HD]</span> links to look up live HomeDepot.com pricing &amp; specifications.
+                      Standard trade purchasing units. Click <span className="text-[#004990] font-semibold">[LOWE&apos;S]</span> links or run AI Price Check for Lowe&apos;s Redding #1926 pricing &amp; specifications.
                     </p>
                   </div>
                   <button
@@ -2428,26 +3410,141 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* Home Depot Helper Banner */}
-                <div className="no-print px-4 py-2 bg-orange-50/80 border-b border-orange-200/80 flex items-center justify-between text-xs text-orange-950">
-                  <div className="flex items-center gap-2">
-                    <span className="bg-[#F96302] text-white font-black text-[9px] px-1.5 py-0.5 rounded-xs tracking-wider">
-                      HOME DEPOT LINKS
+                {/* Lowe's Redding #1926 & AI Price Check Banner */}
+                <div className="no-print px-4 py-2.5 bg-blue-50/80 border-b border-blue-200/90 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="bg-[#004990] text-white font-black text-[9px] px-1.5 py-0.5 rounded-xs tracking-wider shrink-0">
+                      LOWE&apos;S REDDING #{LOWES_REDDING_STORE.storeNumber}
                     </span>
-                    <span className="text-[11px] sm:text-xs">
-                      Each item includes a direct link to search or view product specs on <strong>HomeDepot.com</strong> for real-time price quotes.
+                    <span className="text-[11px] sm:text-xs text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-slate-900">
+                        <MapPin className="w-3 h-3 text-[#004990] shrink-0" />
+                        {LOWES_REDDING_STORE.address}
+                      </span>
+                      <span className="text-slate-400">&middot;</span>
+                      <span>Pro Desk: <strong>{LOWES_REDDING_STORE.proDeskPhone}</strong></span>
                     </span>
                   </div>
-                  <a
-                    href="https://www.homedepot.com"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-bold text-[#D95300] hover:underline flex items-center gap-1 shrink-0 hidden md:flex"
-                  >
-                    <span>Visit HomeDepot.com</span>
-                    <ExternalLink className="w-3 h-3 text-[#F96302]" />
-                  </a>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleCheckAllLowesPrices(false)}
+                      disabled={isCheckingAllPrices}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#004990] hover:bg-[#003870] disabled:bg-blue-400 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
+                      title="Use Gemini with Google Search grounding to look up current Lowe's pricing for all BOM items"
+                    >
+                      {isCheckingAllPrices ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>{priceCheckProgress || 'Checking Lowe\'s...'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          <span>AI Price Check (All)</span>
+                        </>
+                      )}
+                    </button>
+
+                    {Object.keys(aiPriceMeta).length > 0 && !isCheckingAllPrices && (
+                      <button
+                        onClick={() => handleCheckAllLowesPrices(true)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-white hover:bg-blue-100 text-[#004990] border border-blue-300 transition-colors cursor-pointer"
+                        title="Bypass 6-hour cache and re-check all items"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Refresh</span>
+                      </button>
+                    )}
+
+                    <a
+                      href={LOWES_REDDING_STORE.storeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-bold text-[#004990] hover:underline flex items-center gap-1"
+                    >
+                      <span>Store #{LOWES_REDDING_STORE.storeNumber} Page</span>
+                      <ExternalLink className="w-3 h-3 text-[#004990]" />
+                    </a>
+                  </div>
                 </div>
+
+                {/* AI Price Check Status & Citations Banner */}
+                {priceCheckBanner && (
+                  <div
+                    className={`no-print px-4 py-2.5 border-b text-xs flex items-start justify-between gap-3 ${
+                      priceCheckBanner.type === 'error'
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : priceCheckBanner.type === 'warning'
+                          ? 'bg-amber-50 border-amber-200 text-amber-950'
+                          : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+                    }`}
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="font-bold flex flex-wrap items-center gap-2">
+                        {priceCheckBanner.type === 'error' ? (
+                          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                        ) : priceCheckBanner.type === 'warning' ? (
+                          <Info className="w-4 h-4 text-amber-600 shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        )}
+                        <span>{priceCheckBanner.title}</span>
+                        {priceCheckBanner.modelUsed && (
+                          <span className="text-[10px] font-mono font-normal px-1.5 py-0.5 rounded bg-white/80 border border-slate-300/70 text-slate-600">
+                            {priceCheckBanner.modelUsed}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-[11px] leading-relaxed">{priceCheckBanner.message}</p>
+
+                      {priceCheckBanner.actionUrl && (
+                        <div>
+                          <a
+                            href={priceCheckBanner.actionUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004990] hover:underline"
+                          >
+                            <span>Check Google AI Studio Quota &amp; Billing</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      )}
+
+                      {priceCheckBanner.sources && priceCheckBanner.sources.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1">
+                            <Globe className="w-3 h-3" />
+                            Sources:
+                          </span>
+                          {priceCheckBanner.sources.slice(0, 6).map((src) => (
+                            <a
+                              key={src.url}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-300/80 text-[10px] text-[#004990] hover:underline max-w-[220px] truncate"
+                              title={src.url}
+                            >
+                              <span className="truncate">{src.title}</span>
+                              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={() => setPriceCheckBanner(null)}
+                      className="text-slate-400 hover:text-slate-700 p-0.5 cursor-pointer shrink-0"
+                      title="Dismiss notice"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left takeoff-print-table">
@@ -2473,6 +3570,11 @@ export default function App() {
                           {cat.items.map((item) => {
                             const price = unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice;
                             const lineTotal = item.quantity * price;
+                            const aiMeta = aiPriceMeta[item.id];
+                            const sourceTag = priceSources[item.id] || 'baseline';
+                            const isRowChecking = Boolean(checkingItemIds[item.id]);
+                            const primaryLowesUrl = aiMeta?.productUrl || item.lowesUrl;
+                            const primaryLowesLabel = aiMeta?.productUrl ? "Lowe's Product Page" : 'Check on Lowes.com';
 
                             return (
                               <tr key={item.id} className="hover:bg-amber-50/40 transition-colors">
@@ -2488,25 +3590,59 @@ export default function App() {
                                     <span>{item.explanation}</span>
                                   </div>
 
-                                  {/* Home Depot Product Link Button */}
-                                  {item.homeDepotUrl && (
+                                  {aiMeta && (
+                                    <div className="no-print text-[10px] text-blue-900/90 mt-1 bg-blue-50/70 border border-blue-200/70 rounded px-2 py-1">
+                                      <span className="font-semibold">{aiMeta.matchedProduct}</span>
+                                      {aiMeta.notes && <span className="text-slate-600"> — {aiMeta.notes}</span>}
+                                    </div>
+                                  )}
+
+                                  {/* Lowe's Product Link & Single-Row AI Check */}
+                                  {primaryLowesUrl && (
                                     <div className="no-print mt-2 flex flex-wrap items-center gap-2">
                                       <a
-                                        href={item.homeDepotUrl}
+                                        href={primaryLowesUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-[#FFF4ED] hover:bg-[#FFE5D3] text-[#D95300] border border-[#FDBA8C] transition-colors shadow-2xs group cursor-pointer"
-                                        title={`Open ${item.homeDepotTitle || item.name} on HomeDepot.com in new tab`}
+                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 transition-colors shadow-2xs group cursor-pointer"
+                                        title={`Open ${item.lowesTitle || item.name} on Lowes.com in new tab`}
                                       >
-                                        <span className="bg-[#F96302] text-white font-black text-[9px] px-1 py-0.2 rounded-xs leading-none">
-                                          HD
+                                        <span className="bg-[#004990] text-white font-black text-[9px] px-1 py-0.2 rounded-xs leading-none">
+                                          LOWE&apos;S
                                         </span>
-                                        <span className="group-hover:underline">Home Depot Product Page</span>
-                                        <ExternalLink className="w-3 h-3 text-[#F96302]" />
+                                        <span className="group-hover:underline">{primaryLowesLabel}</span>
+                                        <ExternalLink className="w-3 h-3 text-[#004990]" />
                                       </a>
-                                      {item.homeDepotModel && (
+
+                                      {aiMeta?.productUrl && item.lowesUrl && (
+                                        <a
+                                          href={item.lowesUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[10px] font-medium text-[#004990] hover:underline"
+                                          title="Open Lowe's search results in new tab"
+                                        >
+                                          Search
+                                        </a>
+                                      )}
+
+                                      <button
+                                        onClick={() => handleCheckSingleItemPrice(item, Boolean(aiMeta))}
+                                        disabled={isCheckingAllPrices || isRowChecking}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                        title="Look up grounded Lowe's price estimate for this item"
+                                      >
+                                        {isRowChecking ? (
+                                          <Loader2 className="w-3 h-3 animate-spin text-[#004990]" />
+                                        ) : (
+                                          <Sparkles className="w-3 h-3 text-[#004990]" />
+                                        )}
+                                        <span>{isRowChecking ? 'Checking...' : 'AI Check'}</span>
+                                      </button>
+
+                                      {(aiMeta?.itemNumber || item.lowesModel) && (
                                         <span className="text-[10px] text-slate-400 font-mono hidden md:inline">
-                                          ({item.homeDepotModel})
+                                          ({aiMeta?.itemNumber ? `Item #${aiMeta.itemNumber}` : item.lowesModel})
                                         </span>
                                       )}
                                     </div>
@@ -2533,6 +3669,31 @@ export default function App() {
                                       onChange={(e) => handlePriceChange(item.id, e.target.value)}
                                       className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-right text-xs focus:border-[#7E1524] focus:bg-white focus:outline-none bg-slate-50/50"
                                     />
+                                  </div>
+                                  <div className="no-print mt-1 flex justify-end">
+                                    <span
+                                      className={`inline-block text-[9px] font-semibold px-1.5 py-0.5 rounded border ${
+                                        sourceTag === 'ai_redding'
+                                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                          : sourceTag === 'ai_estimate'
+                                            ? 'bg-blue-50 text-[#004990] border-blue-200'
+                                            : sourceTag === 'ai_market'
+                                              ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                              : sourceTag === 'manual'
+                                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                : 'bg-slate-100 text-slate-500 border-slate-200'
+                                      }`}
+                                    >
+                                      {sourceTag === 'ai_redding'
+                                        ? 'Redding #1926 Est.'
+                                        : sourceTag === 'ai_estimate'
+                                          ? 'AI Est.'
+                                          : sourceTag === 'ai_market'
+                                            ? 'CA Market Est.'
+                                            : sourceTag === 'manual'
+                                              ? 'Manual'
+                                              : 'Baseline'}
+                                    </span>
                                   </div>
                                 </td>
 
@@ -2720,12 +3881,24 @@ export default function App() {
                 {/* 4-column metadata */}
                 <div className="grid grid-cols-4 gap-3 text-xs border-b border-black pb-3">
                   <div>
-                    <span className="font-bold block text-[10px] uppercase text-black">Customer Name:</span>
+                    <span className="font-bold block text-[10px] uppercase text-black">Customer / Client:</span>
                     <div className="font-medium">{jobInfo.customerName || '—'}</div>
+                    {jobInfo.customerPhone && (
+                      <div className="text-[10px] text-slate-600">Tel: {jobInfo.customerPhone}</div>
+                    )}
+                    {jobInfo.customerEmail && (
+                      <div className="text-[10px] text-slate-600 break-all">{jobInfo.customerEmail}</div>
+                    )}
+                    {formatSiteAddress(jobInfo) && (
+                      <div className="text-[10px] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
+                    )}
                   </div>
                   <div>
                     <span className="font-bold block text-[10px] uppercase text-black">Student Estimator:</span>
                     <div className="font-medium">{jobInfo.estimatorName || '—'}</div>
+                    {jobInfo.instructorName && (
+                      <div className="text-[10px] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
+                    )}
                   </div>
                   <div>
                     <span className="font-bold block text-[10px] uppercase text-black">Supplier / Yard:</span>
@@ -2741,6 +3914,20 @@ export default function App() {
                 <div className="bg-slate-100 p-2 text-xs font-mono border border-slate-300">
                   <strong>BUILD SPECIFICATION:</strong> {config.width}&apos;W × {config.length}&apos;L × {config.wallHeight}&apos;H &middot; {config.roofStyle} ({config.roofPitch}/12 pitch) &middot; {config.buildModel} &middot; Foundation: {config.foundationType}
                 </div>
+
+                {jobInfo.notes.trim() && (
+                  <div className="bg-amber-50/70 p-2 text-xs border border-amber-300 whitespace-pre-wrap">
+                    <strong className="uppercase text-[10px] block mb-0.5 text-black">Project / Bid Notes:</strong>
+                    {jobInfo.notes.trim()}
+                  </div>
+                )}
+
+                {additionalItemsNotes.trim() && (
+                  <div className="bg-blue-50/70 p-2 text-xs border border-blue-300 whitespace-pre-wrap">
+                    <strong className="uppercase text-[10px] block mb-0.5 text-black">Additional Items Notes:</strong>
+                    {additionalItemsNotes.trim()}
+                  </div>
+                )}
 
                 {/* Takeoff Table */}
                 <table className="w-full text-left border-collapse text-xs">
@@ -2868,6 +4055,29 @@ export default function App() {
             </div>
 
             <div className="space-y-4 text-xs text-slate-700 leading-relaxed">
+              <div className="p-3 bg-blue-50/80 rounded-lg border border-blue-200 text-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-[#004990] flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>
+                      {LOWES_REDDING_STORE.name} &mdash; Store #{LOWES_REDDING_STORE.storeNumber}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    {LOWES_REDDING_STORE.address} &middot; Pro Desk: <strong>{LOWES_REDDING_STORE.proDeskPhone}</strong> &middot; Main: {LOWES_REDDING_STORE.mainPhone}
+                  </div>
+                </div>
+                <a
+                  href={LOWES_REDDING_STORE.storeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004990] hover:underline"
+                >
+                  <span>Store #{LOWES_REDDING_STORE.storeNumber}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
               <div className="p-3 bg-red-50/70 rounded-lg border border-red-200 text-[#7E1524]">
                 <strong className="block mb-1 font-cinzel">CHYBA Student Opening Script:</strong>
                 <p>
@@ -2906,6 +4116,306 @@ export default function App() {
                 className="px-4 py-2 bg-[#7E1524] text-white rounded-lg text-xs font-semibold hover:bg-[#68101C] transition-colors cursor-pointer"
               >
                 Close &amp; Return to Takeoff
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* SAVE & SHARE WORKING BID MODAL (Screen Only) */}
+      {/* ======================================================== */}
+      {showSaveShareModal && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+            {/* Modal Header */}
+            <div className="bg-[#7E1524] text-white px-6 py-4 flex items-center justify-between border-b-2 border-[#F4B323]">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-black/25 flex items-center justify-center text-[#F4B323]">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-base font-cinzel text-white">
+                    Save &amp; Share Working Bid
+                  </h3>
+                  <p className="text-xs text-amber-200">
+                    Save bid progress locally or share with another CHYBA estimator via link, code, or file
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowSaveShareModal(false)}
+                className="p-1.5 text-white/80 hover:text-white hover:bg-black/20 rounded-lg cursor-pointer"
+                title="Close modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5 text-xs text-slate-700">
+              {shareFeedback && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-lg border flex items-center justify-between gap-2 ${
+                    shareFeedback.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-medium">
+                    {shareFeedback.type === 'error' ? (
+                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                    <span>{shareFeedback.message}</span>
+                  </div>
+                  <button
+                    onClick={() => setShareFeedback(null)}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* 1. Working Bid Progress */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                      <Save className="w-4 h-4 text-[#7E1524]" />
+                      Working Bid Progress
+                    </h4>
+                    <div className="mt-1 text-slate-600">
+                      <span className="font-mono font-semibold text-slate-900">{jobInfo.projectId || 'Untitled'}</span>
+                      {' · '}
+                      <span>{jobInfo.customerName || 'No client name'}</span>
+                      {' · '}
+                      <span className={hasUnsavedChanges ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                        {hasUnsavedChanges ? 'Unsaved changes' : 'All changes saved'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {lastSavedAt
+                        ? `Last saved: ${new Date(lastSavedAt).toLocaleString()}`
+                        : 'Not yet added to Saved Bids list (auto-saved as working draft)'}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSaveBid(false)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7E1524] hover:bg-[#68101C] text-white font-bold cursor-pointer shadow-2xs"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Save Progress</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveBid(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Save as New Copy</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Share With Another User */}
+              <div className="p-4 rounded-xl border border-blue-200 bg-blue-50/50 space-y-3">
+                <div>
+                  <h4 className="font-bold text-[#004990] text-xs uppercase tracking-wider flex items-center gap-1.5">
+                    <Share2 className="w-4 h-4" />
+                    Share With Another User
+                  </h4>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    Send your current working bid (customer contact, site address, notes, shed specs, and unit prices) to another user of this app.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyShareLink()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#004990] hover:bg-[#003870] text-white font-bold cursor-pointer shadow-2xs"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Copy Share Link</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyShareCode()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-blue-100 text-[#004990] border border-blue-300 font-semibold cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copy Share Code (CHYBA1:...)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadBidFile()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download .chyba.json File</span>
+                  </button>
+                </div>
+
+                {typeof window !== 'undefined' &&
+                  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && (
+                    <div className="text-[11px] text-blue-900 bg-white/80 border border-blue-200 rounded-lg px-3 py-2">
+                      <strong>Sharing across computers:</strong> Since this app is running on <code>localhost</code>, send the <strong>CHYBA1 Share Code</strong> or <strong>.chyba.json file</strong> to the other user (or append the <code>#bid=...</code> hash from the copied link onto your hosted URL).
+                    </div>
+                  )}
+              </div>
+
+              {/* 3. Import Bid From Another User */}
+              <div className="p-4 rounded-xl border border-slate-200 bg-white space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                      <Upload className="w-4 h-4 text-[#7E1524]" />
+                      Import Bid From Another User
+                    </h4>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Paste a Share Link, CHYBA1 Share Code, or upload a <code>.chyba.json</code> file.
+                    </p>
+                  </div>
+
+                  <div>
+                    <input
+                      ref={importFileInputRef}
+                      type="file"
+                      accept=".json,.chyba.json,application/json"
+                      onChange={handleImportFromFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => importFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#7E1524]" />
+                      <span>Upload .chyba.json File</span>
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={importText}
+                  onChange={(e) => setImportText(e.target.value)}
+                  placeholder="Paste CHYBA1:... share code, #bid=... share link, or bid JSON here..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-[11px] focus:border-[#7E1524] focus:outline-none"
+                />
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={handleImportFromText}
+                    disabled={!importText.trim()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#7E1524] hover:bg-[#68101C] disabled:bg-slate-300 text-white font-bold cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Load Shared Bid</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 4. Saved Bids List */}
+              <div className="space-y-2.5">
+                <h4 className="font-bold text-slate-900 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                  <FolderOpen className="w-4 h-4 text-[#7E1524]" />
+                  Saved Bids ({savedBids.length})
+                </h4>
+
+                {savedBids.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-dashed border-slate-300 text-center text-slate-500 text-xs">
+                    No bids saved yet. Click <strong>Save Progress</strong> above to keep a named snapshot in this browser.
+                  </div>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
+                    {savedBids.map((bid) => {
+                      const addr = formatSiteAddress(bid.jobInfo);
+                      const isActive = bid.saveId === currentSaveId;
+                      return (
+                        <div
+                          key={bid.saveId}
+                          className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                            isActive ? 'border-[#7E1524] bg-red-50/40' : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[#7E1524]">{bid.jobInfo.projectId || 'Untitled'}</span>
+                              <span>&mdash; {bid.jobInfo.customerName || 'No client'}</span>
+                              {isActive && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#7E1524] text-white">
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-600">
+                              {bid.config.width}&apos;×{bid.config.length}&apos;×{bid.config.wallHeight}&apos; {bid.config.roofStyle}
+                              {addr ? ` · ${addr}` : ''}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              Saved {new Date(bid.savedAt).toLocaleString()}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleLoadSavedBid(bid)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#7E1524] hover:bg-[#68101C] text-white font-semibold text-[11px] cursor-pointer"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              <span>Load</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyShareCode(bid)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[11px] cursor-pointer"
+                              title="Copy CHYBA1 share code"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>Copy Code</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadBidFile(bid)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold text-[11px] cursor-pointer"
+                              title="Download .chyba.json"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Download</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedBid(bid.saveId)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-red-50 text-red-700 border border-red-200 font-semibold text-[11px] cursor-pointer"
+                              title="Delete saved bid"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowSaveShareModal(false)}
+                className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>
