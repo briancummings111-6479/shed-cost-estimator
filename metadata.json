@@ -1,0 +1,6 @@
+{
+  "name": "CHYBA Construction Shed Estimator",
+  "description": "California Heritage YouthBuild Academy (CHYBA) construction shed takeoff and lumberyard cost estimator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

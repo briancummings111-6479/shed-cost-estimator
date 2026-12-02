@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 380" width="100%" height="100%">
+  <defs>
+    <!-- Ribbon linear gradient -->
+    <linearGradient id="chybaRibbonGradient" x1="0%" y1="20%" x2="100%" y2="80%">
+      <stop offset="0%" stop-color="#9C1728" />
+      <stop offset="35%" stop-color="#7B111D" />
+      <stop offset="70%" stop-color="#8E1423" />
+      <stop offset="100%" stop-color="#5E0B15" />
+    </linearGradient>
+
+    <!-- Ribbon shadow gradient for folds -->
+    <linearGradient id="chybaRibbonFold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4A0710" />
+      <stop offset="100%" stop-color="#2B0309" />
+    </linearGradient>
+  </defs>
+
+  <!-- 1. CALIFORNIA 3D BLACK SHADOW LAYER -->
+  <path
+    d="M 224 8
+       L 230 76
+       L 410 318
+       L 392 354
+       L 326 368
+       L 316 358
+       L 380 346
+       L 398 312
+       L 220 70
+       L 216 12
+       Z"
+    fill="#000000"
+  />
+
+  <!-- 2. CALIFORNIA STATE MAIN GOLD BODY -->
+  <!-- Precise California boundary path -->
+  <path
+    d="M 108 8
+       L 222 8
+       L 222 72
+       L 402 314
+       L 384 350
+       L 318 364
+       Q 294 346 270 334
+       Q 240 322 216 304
+       Q 186 288 172 268
+       Q 166 250 168 236
+       Q 156 220 148 194
+       Q 144 176 138 162
+       Q 130 142 120 120
+       Q 106 98 108 72
+       Q 112 46 108 28
+       Z"
+    fill="#F5B82E"
+    stroke="#000000"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Indentations along Pacific Coastline (Cape Mendocino, SF Bay, Monterey Bay, Point Conception) -->
+  <path
+    d="M 108 28
+       Q 114 48 110 74
+       L 116 88
+       Q 122 106 112 124
+       L 124 144
+       Q 134 168 138 184
+       L 132 196
+       Q 142 214 148 230
+       L 142 242
+       Q 154 262 168 274
+       L 164 286
+       Q 182 304 206 316
+       L 232 328
+       Q 262 342 292 352
+       L 318 364"
+    fill="none"
+    stroke="#000000"
+    stroke-width="1.8"
+    stroke-linejoin="round"
+  />
+
+  <!-- Small island/coast detail near Channel Islands/Bay -->
+  <path d="M 148 196 L 160 216 L 152 230 Z" fill="#F5B82E" stroke="#000000" stroke-width="1.5" />
+  <path d="M 158 236 L 168 254 L 160 264 Z" fill="#F5B82E" stroke="#000000" stroke-width="1.5" />
+
+  <!-- 3. CHYBA CURVING CRIMSON RIBBON BANNER -->
+  <!-- Left swallowtail back fold shadow -->
+  <path
+    d="M 18 178
+       L 8 132
+       L 44 148
+       L 68 138
+       L 56 168
+       Z"
+    fill="url(#chybaRibbonFold)"
+  />
+
+  <!-- Main flowing ribbon body -->
+  <path
+    d="M 8 132
+       Q 42 152 78 144
+       Q 126 132 178 136
+       Q 224 140 248 122
+       L 250 144
+       Q 220 168 172 162
+       Q 118 156 72 168
+       Q 38 178 8 204
+       L 46 166
+       Z"
+    fill="url(#chybaRibbonGradient)"
+    stroke="#000000"
+    stroke-width="1.5"
+  />
+
+  <!-- Top Ribbon Gold/Yellow Double Piping Trim -->
+  <path
+    d="M 8 132
+       Q 42 152 78 144
+       Q 126 132 178 136
+       Q 224 140 248 122"
+    fill="none"
+    stroke="#F7D070"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 12 136
+       Q 44 154 78 147
+       Q 126 135 178 139
+       Q 224 143 246 126"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="1"
+    stroke-linecap="round"
+  />
+
+  <!-- Bottom Ribbon Gold/Yellow Double Piping Trim -->
+  <path
+    d="M 8 204
+       Q 38 178 72 168
+       Q 118 156 172 162
+       Q 220 168 250 144"
+    fill="none"
+    stroke="#F7D070"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M 12 200
+       Q 40 176 74 165
+       Q 118 153 172 159
+       Q 218 165 247 142"
+    fill="none"
+    stroke="#FFFFFF"
+    stroke-width="1"
+    stroke-linecap="round"
+  />
+
+  <!-- Swallowtail end notch gold trim -->
+  <path
+    d="M 8 132 L 46 166 L 8 204"
+    fill="none"
+    stroke="#F7D070"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Text "CHYBA" centered on Ribbon with subtle arching effect -->
+  <g transform="translate(136, 154) rotate(-3)">
+    <text
+      x="0"
+      y="0"
+      fill="#FFFFFF"
+      font-size="25"
+      font-weight="900"
+      font-family="Cinzel, 'Times New Roman', Georgia, serif"
+      letter-spacing="2.5"
+      text-anchor="middle"
+      stroke="#4A0710"
+      stroke-width="0.75"
+    >
+      CHYBA
+    </text>
+  </g>
+
+  <!-- 4. ACADEMY TYPOGRAPHY STACK TO THE RIGHT OF CALIFORNIA -->
+  <g fill="#000000" font-family="Cinzel, 'Times New Roman', Georgia, serif" font-weight="700" letter-spacing="1.2">
+    <text x="246" y="38" font-size="28">CALIFORNIA</text>
+    <text x="246" y="70" font-size="28">HERITAGE</text>
+    <text x="246" y="102" font-size="28">YOUTHBUILD</text>
+    <text x="246" y="134" font-size="28">ACADEMY</text>
+  </g>
+</svg>
