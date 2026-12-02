@@ -79,6 +79,7 @@ export interface SavedBidPayload {
   config: ShedConfig;
   unitPrices: Record<string, number>;
   priceSources: Record<string, PriceSourceTag>;
+  lowesItemNumbers?: Record<string, string>;
   additionalItems: AdditionalSupplierItem[];
   additionalItemsNotes: string;
 }
@@ -271,6 +272,20 @@ function normalizePriceSources(raw: unknown): Record<string, PriceSourceTag> {
   return result;
 }
 
+function normalizeLowesItemNumbers(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof val === 'string') {
+      const trimmed = val.trim().slice(0, 64);
+      if (trimmed) {
+        result[key] = trimmed;
+      }
+    }
+  }
+  return result;
+}
+
 const ALLOWED_UOMS: readonly MaterialUom[] = ['EA', 'SHT', 'BDL', 'ROLL', 'LBS', 'TUB', 'GL'];
 
 function normalizeAdditionalItems(raw: unknown): AdditionalSupplierItem[] {
@@ -314,6 +329,7 @@ function normalizeBidPayload(raw: unknown): SavedBidPayload | null {
     config,
     unitPrices,
     priceSources: normalizePriceSources(r.priceSources),
+    lowesItemNumbers: normalizeLowesItemNumbers(r.lowesItemNumbers),
     additionalItems: normalizeAdditionalItems(r.additionalItems),
     additionalItemsNotes: asString(r.additionalItemsNotes, ''),
   };

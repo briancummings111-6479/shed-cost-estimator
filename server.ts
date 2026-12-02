@@ -32,7 +32,7 @@ interface CacheEntry {
 const priceCache = new Map<string, CacheEntry>();
 
 function getCacheKey(item: LowesPriceLookupItemInput): string {
-  return `${item.id}::${item.searchQuery.trim().toLowerCase()}::${item.uom.trim().toUpperCase()}`;
+  return `${item.id}::${(item.itemNumber || '').trim().toLowerCase()}::${item.searchQuery.trim().toLowerCase()}::${item.uom.trim().toUpperCase()}`;
 }
 
 function getModelCandidates(): string[] {
@@ -76,6 +76,10 @@ function parseLookupItems(body: unknown): { items: LowesPriceLookupItemInput[]; 
       spec: typeof item.spec === 'string' ? item.spec.trim() : '',
       uom: item.uom.trim().toUpperCase(),
       searchQuery: item.searchQuery.trim(),
+      itemNumber:
+        typeof item.itemNumber === 'string' && item.itemNumber.trim()
+          ? item.itemNumber.trim().slice(0, 64)
+          : undefined,
       currentPrice: typeof item.currentPrice === 'number' && Number.isFinite(item.currentPrice) ? item.currentPrice : undefined,
     });
   }
@@ -182,6 +186,7 @@ function buildLookupPrompt(items: LowesPriceLookupItemInput[]): string {
     name: item.name,
     spec: item.spec,
     uom: item.uom,
+    ...(item.itemNumber ? { itemNumber: item.itemNumber } : {}),
     searchQuery: item.searchQuery,
   }));
 
@@ -194,7 +199,7 @@ function buildLookupPrompt(items: LowesPriceLookupItemInput[]): string {
 
 const PRICING_SYSTEM_INSTRUCTION = `You are a construction lumberyard estimator checking current retail material prices at Lowe's (lowes.com) for Store #${LOWES_REDDING_STORE.storeNumber} in Redding, CA (${LOWES_REDDING_STORE.zipCode}).
 Rules:
-1. Use Google Search concisely (at most 1-2 queries per item — do not loop trying to unlock interactive store widgets) to match the Lowe's product (matchedProduct, itemNumber, productUrl) and check for Redding Store #1926 or lowes.com online pricing.
+1. Use Google Search concisely (at most 1-2 queries per item — do not loop trying to unlock interactive store widgets) to match the Lowe's product (matchedProduct, itemNumber, productUrl) and check for Redding Store #1926 or lowes.com online pricing. When an item includes a user-supplied itemNumber, prioritize searching lowes.com for that exact Lowe's Item # first to verify product title, URL, and current price.
 2. Match the item's requested unit of measure (uom): EA (single board/piece/unit), SHT (single 4x8 sheet), BDL (single shingle bundle), ROLL, TUB, GL (1-gallon can).
 3. If an item has uom="LBS" (bulk nails), find the box/pail weight and price, divide price by weight to return the per-pound unitPrice, and explain the box weight and box price in notes.
 4. Set priceBasis="store_redding_1926" when Redding CA / Store #1926 pricing is directly observed; set priceBasis="lowes_online_estimate" when a grounded lowes.com online or shopping-feed price is observed.

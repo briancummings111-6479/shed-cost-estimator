@@ -47,6 +47,7 @@ export interface LowesPriceLookupItemInput {
   spec: string;
   uom: string;
   searchQuery: string;
+  itemNumber?: string;
   currentPrice?: number;
 }
 

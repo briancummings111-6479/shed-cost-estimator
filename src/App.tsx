@@ -248,6 +248,8 @@ export default function App() {
   const [config, setConfig] = useState<ShedConfig>(() => createDefaultShedConfig());
   const [unitPrices, setUnitPrices] = useState<Record<string, number>>(() => ({ ...DEFAULT_BASELINE_PRICES }));
   const [priceSources, setPriceSources] = useState<Record<string, PriceSourceTag>>(() => buildDefaultPriceSources());
+  const [lowesItemNumbers, setLowesItemNumbers] = useState<Record<string, string>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [additionalItems, setAdditionalItems] = useState<AdditionalSupplierItem[]>([]);
   const [additionalItemsNotes, setAdditionalItemsNotes] = useState<string>('');
 
@@ -295,6 +297,39 @@ export default function App() {
     ...incoming,
   });
 
+  const cleanLowesItemNumberMap = (map?: Record<string, string>): Record<string, string> => {
+    const cleaned: Record<string, string> = {};
+    if (!map) return cleaned;
+    Object.entries(map).forEach(([key, val]) => {
+      const trimmed = val.trim().slice(0, 64);
+      if (trimmed) {
+        cleaned[key] = trimmed;
+      }
+    });
+    return cleaned;
+  };
+
+  const mergeLowesItemNumbers = (
+    incoming?: Record<string, string>,
+    extraItems: AdditionalSupplierItem[] = [],
+  ): Record<string, string> => {
+    const merged = cleanLowesItemNumberMap(incoming);
+    extraItems.forEach((item) => {
+      const sku = item.sku.trim().slice(0, 64);
+      if (sku && !merged[item.id]) {
+        merged[item.id] = sku;
+      }
+    });
+    return merged;
+  };
+
+  const sanitizeDecimalDraft = (raw: string): string => {
+    const stripped = raw.replace(/[^0-9.]/g, '');
+    const dotIdx = stripped.indexOf('.');
+    if (dotIdx === -1) return stripped;
+    return `${stripped.slice(0, dotIdx + 1)}${stripped.slice(dotIdx + 1).replace(/\./g, '')}`;
+  };
+
   const buildCurrentBidPayload = (saveIdOverride?: string, savedAtOverride?: string): SavedBidPayload => {
     const labelProject = jobInfo.projectId.trim() || 'Untitled Project';
     const labelCustomer = jobInfo.customerName.trim() || 'Customer';
@@ -307,6 +342,7 @@ export default function App() {
       config,
       unitPrices,
       priceSources,
+      lowesItemNumbers: cleanLowesItemNumberMap(lowesItemNumbers),
       additionalItems,
       additionalItemsNotes,
     };
@@ -326,6 +362,8 @@ export default function App() {
       setAdditionalItemsNotes(sharedFromUrl.additionalItemsNotes || '');
       setUnitPrices(mergeWithBaselinePrices(sharedFromUrl.unitPrices, sharedFromUrl.additionalItems));
       setPriceSources(mergeWithBaselineSources(sharedFromUrl.priceSources));
+      setLowesItemNumbers(mergeLowesItemNumbers(sharedFromUrl.lowesItemNumbers, sharedFromUrl.additionalItems));
+      setPriceDrafts({});
       setCurrentSaveId(createSaveId());
       setLastSavedAt(null);
       setHasUnsavedChanges(true);
@@ -350,6 +388,8 @@ export default function App() {
       setAdditionalItemsNotes(draft.additionalItemsNotes || '');
       setUnitPrices(mergeWithBaselinePrices(draft.unitPrices, draft.additionalItems));
       setPriceSources(mergeWithBaselineSources(draft.priceSources));
+      setLowesItemNumbers(mergeLowesItemNumbers(draft.lowesItemNumbers, draft.additionalItems));
+      setPriceDrafts({});
       setCurrentSaveId(draft.saveId);
       const matchingSaved = existingSaved.find((b) => b.saveId === draft.saveId);
       if (matchingSaved) {
@@ -375,7 +415,7 @@ export default function App() {
       return;
     }
     setHasUnsavedChanges(true);
-  }, [jobInfo, config, unitPrices, priceSources, additionalItems, additionalItemsNotes]);
+  }, [jobInfo, config, unitPrices, priceSources, lowesItemNumbers, additionalItems, additionalItemsNotes]);
 
   const showNoticeToast = (message: string) => {
     setPrintSuccessNotice(message);
@@ -438,6 +478,8 @@ export default function App() {
     setAdditionalItemsNotes(bid.additionalItemsNotes || '');
     setUnitPrices(mergeWithBaselinePrices(bid.unitPrices, bid.additionalItems));
     setPriceSources(mergeWithBaselineSources(bid.priceSources));
+    setLowesItemNumbers(mergeLowesItemNumbers(bid.lowesItemNumbers, bid.additionalItems));
+    setPriceDrafts({});
     setCurrentSaveId(saveIdToUse);
     setLastSavedAt(isSavedLocally ? bid.savedAt : null);
     setHasUnsavedChanges(!isSavedLocally);
@@ -561,6 +603,13 @@ export default function App() {
       ...prev,
       [id]: preset ? 'baseline' : 'manual',
     }));
+    const initialSku = newItem.sku.trim().slice(0, 64);
+    if (initialSku) {
+      setLowesItemNumbers((prev) => ({
+        ...prev,
+        [id]: initialSku,
+      }));
+    }
   };
 
   const handleUpdateAdditionalItem = (id: string, patch: Partial<AdditionalSupplierItem>) => {
@@ -578,6 +627,18 @@ export default function App() {
         [id]: 'manual',
       }));
     }
+    if (patch.sku !== undefined) {
+      const cleanSku = patch.sku.slice(0, 64);
+      setLowesItemNumbers((prev) => {
+        const next = { ...prev };
+        if (cleanSku === '') {
+          delete next[id];
+        } else {
+          next[id] = cleanSku;
+        }
+        return next;
+      });
+    }
   };
 
   const handleRemoveAdditionalItem = (id: string) => {
@@ -592,6 +653,16 @@ export default function App() {
       delete next[id];
       return next;
     });
+    setLowesItemNumbers((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setPriceDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setAiPriceMeta((prev) => {
       const next = { ...prev };
       delete next[id];
@@ -599,9 +670,25 @@ export default function App() {
     });
   };
 
-  const handlePriceChange = (id: string, value: string) => {
-    const parsed = parseFloat(value);
-    const cleanValue = isNaN(parsed) ? 0 : Math.max(0, parsed);
+  const handlePriceFocus = (id: string, currentPrice: number, e: React.FocusEvent<HTMLInputElement>) => {
+    setPriceDrafts((prev) => ({
+      ...prev,
+      [id]: currentPrice > 0 ? currentPrice.toFixed(2) : '',
+    }));
+    const input = e.currentTarget;
+    requestAnimationFrame(() => {
+      input.select();
+    });
+  };
+
+  const handlePriceDraftChange = (id: string, rawValue: string) => {
+    const sanitized = sanitizeDecimalDraft(rawValue);
+    setPriceDrafts((prev) => ({
+      ...prev,
+      [id]: sanitized,
+    }));
+    const parsed = parseFloat(sanitized);
+    const cleanValue = !sanitized || isNaN(parsed) ? 0 : Math.max(0, parsed);
     setUnitPrices((prev) => ({
       ...prev,
       [id]: cleanValue,
@@ -617,6 +704,33 @@ export default function App() {
     );
   };
 
+  const handlePriceBlur = (id: string) => {
+    setPriceDrafts((prev) => {
+      if (prev[id] === undefined) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleLowesItemNumberChange = (id: string, rawValue: string) => {
+    const clean = rawValue.slice(0, 64);
+    setLowesItemNumbers((prev) => {
+      const next = { ...prev };
+      if (clean === '') {
+        delete next[id];
+      } else {
+        next[id] = clean;
+      }
+      return next;
+    });
+    setAdditionalItems((prev) =>
+      prev.some((item) => item.id === id)
+        ? prev.map((item) => (item.id === id ? { ...item, sku: clean } : item))
+        : prev,
+    );
+  };
+
   const resetToBaseline = () => {
     setUnitPrices((prev) => ({
       ...prev,
@@ -626,6 +740,7 @@ export default function App() {
       ...prev,
       ...buildDefaultPriceSources(),
     }));
+    setPriceDrafts({});
     setAiPriceMeta((prev) => {
       const next: Record<string, LowesPriceResult> = {};
       additionalItems.forEach((item) => {
@@ -649,6 +764,7 @@ export default function App() {
     });
     setUnitPrices(blank);
     setPriceSources(blankSources);
+    setPriceDrafts({});
     setAdditionalItems((prev) => prev.map((item) => ({ ...item, unitPrice: 0 })));
     setAiPriceMeta({});
     setPriceCheckBanner(null);
@@ -1424,14 +1540,19 @@ export default function App() {
     batchItems: MaterialItem[],
     forceRefresh: boolean,
   ): Promise<LowesPricingApiResponse> => {
-    const payloadItems: LowesPriceLookupItemInput[] = batchItems.map((item) => ({
-      id: item.id,
-      name: item.name,
-      spec: item.spec,
-      uom: item.uom,
-      searchQuery: item.lowesSearchQuery || item.name,
-      currentPrice: unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice,
-    }));
+    const payloadItems: LowesPriceLookupItemInput[] = batchItems.map((item) => {
+      const itemNum = (lowesItemNumbers[item.id] || '').trim();
+      const baseQuery = item.lowesSearchQuery || item.name;
+      return {
+        id: item.id,
+        name: item.name,
+        spec: item.spec,
+        uom: item.uom,
+        searchQuery: itemNum ? `Lowe's Item #${itemNum} ${baseQuery}` : baseQuery,
+        ...(itemNum ? { itemNumber: itemNum } : {}),
+        currentPrice: unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice,
+      };
+    });
 
     const res = await fetch('/api/lowes-pricing', {
       method: 'POST',
@@ -1465,6 +1586,18 @@ export default function App() {
       return next;
     });
 
+    setPriceDrafts((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      results.forEach((r) => {
+        if (r.unitPrice !== null && next[r.id] !== undefined) {
+          delete next[r.id];
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
     setUnitPrices((prev) => {
       const next = { ...prev };
       let changed = false;
@@ -1494,6 +1627,19 @@ export default function App() {
       return changed ? next : prev;
     });
 
+    setLowesItemNumbers((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      results.forEach((r) => {
+        const cleanNum = r.itemNumber?.trim().slice(0, 64);
+        if (cleanNum && !next[r.id]?.trim()) {
+          next[r.id] = cleanNum;
+          changed = true;
+        }
+      });
+      return changed ? next : prev;
+    });
+
     const resultById = new Map<string, LowesPriceResult>();
     results.forEach((r) => resultById.set(r.id, r));
     setAdditionalItems((prev) => {
@@ -1503,7 +1649,7 @@ export default function App() {
         if (!res) return item;
         const nextPrice = res.unitPrice !== null ? res.unitPrice : item.unitPrice;
         const nextUrl = res.productUrl || item.customUrl;
-        const nextSku = !item.sku.trim() && res.itemNumber ? res.itemNumber : item.sku;
+        const nextSku = !item.sku.trim() && res.itemNumber ? res.itemNumber.trim().slice(0, 64) : item.sku;
         if (nextPrice !== item.unitPrice || nextUrl !== item.customUrl || nextSku !== item.sku) {
           changed = true;
           return {
@@ -1676,7 +1822,7 @@ export default function App() {
     const rowsHtml = categorizedItems.map((cat) => {
       const headerRow = `
         <tr style="background:#e2e8f0;font-weight:bold;">
-          <td colspan="5" style="border:1px solid #000;padding:5px 8px;text-transform:uppercase;font-size:11px;">
+          <td colspan="6" style="border:1px solid #000;padding:5px 8px;text-transform:uppercase;font-size:11px;">
             ${escapeHtml(cat.title)}
           </td>
         </tr>
@@ -1686,12 +1832,17 @@ export default function App() {
         const lineTotal = item.quantity * price;
         const priceText = price > 0 ? `$${price.toFixed(2)}` : '$__________';
         const totalText = price > 0 ? `$${lineTotal.toFixed(2)}` : '$__________';
+        const itemNum = (lowesItemNumbers[item.id] || '').trim();
+        const itemNumText = itemNum ? `#${escapeHtml(itemNum)}` : '________';
 
         return `
           <tr>
             <td style="border:1px solid #333;padding:4px 6px;">
               <div style="font-weight:600;color:#000;">${escapeHtml(item.name)}</div>
               <div style="font-size:10px;color:#444;">${escapeHtml(item.spec)}</div>
+            </td>
+            <td style="border:1px solid #333;padding:4px 6px;text-align:center;font-family:monospace;">
+              ${itemNumText}
             </td>
             <td style="border:1px solid #333;padding:4px 6px;text-align:center;font-family:monospace;font-weight:bold;">
               ${item.quantity}
@@ -1792,11 +1943,12 @@ export default function App() {
   <table>
     <thead>
       <tr>
-        <th style="width:45%;">Item Description &amp; Trade Specification</th>
-        <th style="width:10%;text-align:center;">Quantity</th>
-        <th style="width:10%;text-align:center;">Unit</th>
-        <th style="width:15%;text-align:right;">Unit Price ($)</th>
-        <th style="width:20%;text-align:right;">Line Total ($)</th>
+        <th style="width:41%;">Item Description &amp; Trade Specification</th>
+        <th style="width:14%;text-align:center;">Lowe&#39;s Item #</th>
+        <th style="width:8%;text-align:center;">Quantity</th>
+        <th style="width:8%;text-align:center;">Unit</th>
+        <th style="width:14%;text-align:right;">Unit Price ($)</th>
+        <th style="width:15%;text-align:right;">Line Total ($)</th>
       </tr>
     </thead>
     <tbody>
@@ -1870,6 +2022,7 @@ export default function App() {
       'Category',
       'Item Description',
       'Trade Specification',
+      'Lowes Item #',
       'Quantity',
       'UOM',
       'Unit Price ($)',
@@ -1882,7 +2035,13 @@ export default function App() {
       const price = unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice;
       const total = item.quantity * price;
       const sourceLabel = formatPriceSourceLabel(priceSources[item.id]);
-      const lowesLink = aiPriceMeta[item.id]?.productUrl || item.lowesUrl || '';
+      const itemNum = (lowesItemNumbers[item.id] || '').trim();
+      const aiMeta = aiPriceMeta[item.id];
+      const aiMatchesItemNum = !itemNum || aiMeta?.itemNumber?.trim().toLowerCase() === itemNum.toLowerCase();
+      const lowesLink =
+        (aiMatchesItemNum ? aiMeta?.productUrl : null) ||
+        (itemNum ? buildLowesSearchUrl(itemNum) : item.lowesUrl) ||
+        '';
       return [
         '"California Heritage YouthBuild Academy (CHYBA)"',
         `"${jobInfo.projectId.replace(/"/g, '""')}"`,
@@ -1895,6 +2054,7 @@ export default function App() {
         `"${item.categoryTitle}"`,
         `"${item.name.replace(/"/g, '""')}"`,
         `"${item.spec.replace(/"/g, '""')}"`,
+        `"${itemNum.replace(/"/g, '""')}"`,
         item.quantity,
         item.uom,
         price.toFixed(2),
@@ -1922,25 +2082,25 @@ export default function App() {
       {/* OFFICIAL CHYBA HEADER BAR (Screen Only) */}
       {/* ======================================================== */}
       <header className="no-print bg-[#7E1524] text-white border-b-4 border-[#F4B323] sticky top-0 z-30 shadow-lg">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
+        <div className="max-w-[85rem] mx-auto px-4 sm:px-6 lg:px-8 min-h-20 py-2.5 flex items-center justify-between gap-4">
           {/* Brand lockup with CHYBA Logo and exact header title */}
-          <div className="flex items-center gap-3">
-            <ChybaLogo className="h-14 sm:h-16" />
-            <div className="border-l border-white/20 pl-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <ChybaLogo className="h-14 sm:h-16 shrink-0" />
+            <div className="border-l border-white/20 pl-3 min-w-0">
               <h1 className="font-bold text-base sm:text-xl tracking-tight text-white font-cinzel leading-tight">
                 CHYBA Construction Shed Estimator
               </h1>
-              <p className="text-[11px] sm:text-xs text-amber-200/90 font-medium hidden xs:block">
+              <p className="text-[0.6875rem] sm:text-xs text-amber-200/90 font-medium hidden xs:block">
                 California Heritage YouthBuild Academy &middot; Material Takeoff &amp; Pricing Counter
               </p>
             </div>
           </div>
 
           {/* Action buttons */}
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             <button
               onClick={() => handleSaveBid(false)}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer relative"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer relative whitespace-nowrap"
               title={lastSavedAt ? `Last saved ${new Date(lastSavedAt).toLocaleString()}` : 'Save progress on the working bid'}
             >
               {hasUnsavedChanges ? (
@@ -1957,13 +2117,13 @@ export default function App() {
                 setShareFeedback(null);
                 setShowSaveShareModal(true);
               }}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/25 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               title="Manage saved bids, share working bid data, or import a shared bid"
             >
               <Share2 className="w-3.5 h-3.5 text-sky-300" />
               <span className="hidden md:inline">Saved / Share</span>
               {savedBids.length > 0 && (
-                <span className="bg-[#F4B323] text-[#4A0B14] font-bold text-[10px] px-1.5 py-0.2 rounded-full leading-tight">
+                <span className="bg-[#F4B323] text-[#4A0B14] font-bold text-[0.625rem] px-1.5 py-0.2 rounded-full leading-tight">
                   {savedBids.length}
                 </span>
               )}
@@ -1971,26 +2131,26 @@ export default function App() {
 
             <button
               onClick={() => setShowCallGuideModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-amber-200 border border-amber-300/30 rounded-lg transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-amber-200 border border-amber-300/30 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               title="Lumberyard phone script and trade questions"
             >
               <PhoneCall className="w-3.5 h-3.5 text-[#F4B323]" />
-              <span className="hidden lg:inline">Calling Script</span>
+              <span className="hidden 2xl:inline">Calling Script</span>
             </button>
 
             <button
               onClick={exportCSV}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/20 rounded-lg transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-black/25 hover:bg-black/40 text-white border border-white/20 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               title="Export Bill of Materials as CSV"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
-              <span className="hidden lg:inline">Export CSV</span>
+              <span className="hidden 2xl:inline">Export CSV</span>
             </button>
 
             {/* Prominent Print Takeoff Sheet Button */}
             <button
               onClick={handleOpenPrintModal}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#F4B323] hover:bg-[#e0a218] text-[#4A0B14] rounded-lg shadow-md transition-all transform active:scale-95 cursor-pointer"
+              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-[#F4B323] hover:bg-[#e0a218] text-[#4A0B14] rounded-lg shadow-md transition-all transform active:scale-95 cursor-pointer whitespace-nowrap"
               title="Open and print the official CHYBA Lumberyard Inquiry Sheet"
             >
               <Printer className="w-4 h-4 text-[#7E1524]" />
@@ -2018,7 +2178,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <button
               onClick={() => handleSaveBid(false)}
-              className="px-2.5 py-1 rounded bg-[#F4B323] hover:bg-[#e0a218] text-[#4A0B14] font-bold text-[11px] cursor-pointer"
+              className="px-2.5 py-1 rounded bg-[#F4B323] hover:bg-[#e0a218] text-[#4A0B14] font-bold text-[0.6875rem] cursor-pointer"
             >
               Save Copy Now
             </button>
@@ -2035,7 +2195,7 @@ export default function App() {
 
       {/* Quick Spec Presets Bar (Screen Only) */}
       <div className="no-print bg-[#FDF8EE] border-b border-amber-200/80 px-4 py-2.5">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="max-w-[85rem] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 text-slate-700">
             <span className="font-bold text-[#7E1524] flex items-center gap-1 font-cinzel">
               <Sparkles className="w-3.5 h-3.5 text-[#F4B323]" /> CHYBA Project Presets:
@@ -2061,7 +2221,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 text-slate-600">
-            <span className="font-mono text-[11px]">Active Spec:</span>
+            <span className="font-mono text-[0.6875rem]">Active Spec:</span>
             <span className="font-semibold text-[#7E1524] bg-white px-2 py-0.5 border border-amber-300 rounded font-mono">
               {config.width}&apos; × {config.length}&apos; × {config.wallHeight}&apos; {config.roofStyle}
             </span>
@@ -2072,7 +2232,7 @@ export default function App() {
       {/* ======================================================== */}
       {/* MAIN TWO-PANEL INTERFACE */}
       {/* ======================================================== */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 lg:p-8">
+      <main className="flex-1 max-w-[85rem] w-full mx-auto p-4 sm:p-6 lg:p-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* ---------------------------------------------------- */}
           {/* LEFT PANEL: CONFIGURATOR CONTROLS (Hidden in Print) */}
@@ -2096,7 +2256,7 @@ export default function App() {
                   1. Job Information &amp; Bid Metadata
                 </h3>
                 <span
-                  className={`text-[10px] font-medium px-2 py-0.5 rounded border ${
+                  className={`text-[0.625rem] font-medium px-2 py-0.5 rounded border ${
                     hasUnsavedChanges
                       ? 'bg-amber-50 text-amber-800 border-amber-200'
                       : 'bg-emerald-50 text-emerald-700 border-emerald-200'
@@ -2129,7 +2289,7 @@ export default function App() {
 
                 {/* Customer / Client Contact & Job Site */}
                 <div className="col-span-2 pt-2 border-t border-slate-100 space-y-2.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#7E1524]">
+                  <div className="text-[0.6875rem] font-bold uppercase tracking-wider text-[#7E1524]">
                     Customer / Client Contact &amp; Job Site
                   </div>
 
@@ -2269,7 +2429,7 @@ export default function App() {
               </div>
 
               {/* Save / Share Progress Footer Strip */}
-              <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="pt-2.5 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[0.6875rem]">
                 <span className="text-slate-500">
                   {lastSavedAt
                     ? `Saved ${new Date(lastSavedAt).toLocaleString()}`
@@ -2379,7 +2539,7 @@ export default function App() {
                     }`}
                   >
                     <div className="font-bold text-slate-900">Shop-Built (Trailer Delivery)</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Includes diagonal transit cross-bracing</div>
+                    <div className="text-[0.6875rem] text-slate-500 mt-0.5">Includes diagonal transit cross-bracing</div>
                   </button>
 
                   <button
@@ -2392,7 +2552,7 @@ export default function App() {
                     }`}
                   >
                     <div className="font-bold text-slate-900">On-Site (Stick-Built)</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">Assembled on homeowner property</div>
+                    <div className="text-[0.6875rem] text-slate-500 mt-0.5">Assembled on homeowner property</div>
                   </button>
                 </div>
               </div>
@@ -2652,7 +2812,7 @@ export default function App() {
                   </span>
                 </label>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
                   <span className="text-slate-500 mr-1">Or add finishes individually:</span>
                   <button
                     type="button"
@@ -2685,17 +2845,17 @@ export default function App() {
               <div className="space-y-3 pt-2 border-t border-slate-100 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#004990]">
+                    <span className="text-[0.6875rem] font-bold uppercase tracking-wider text-[#004990]">
                       Additional Supplier Items
                     </span>
-                    <span className="text-[10px] font-mono bg-blue-50 text-[#004990] px-1.5 py-0.5 rounded border border-blue-200">
+                    <span className="text-[0.625rem] font-mono bg-blue-50 text-[#004990] px-1.5 py-0.5 rounded border border-blue-200">
                       {additionalItems.length}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => handleAddAdditionalItem()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#004990] hover:bg-[#003870] text-white font-bold text-[11px] shadow-2xs cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#004990] hover:bg-[#003870] text-white font-bold text-[0.6875rem] shadow-2xs cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add Supplier Item</span>
@@ -2703,7 +2863,7 @@ export default function App() {
                 </div>
 
                 {additionalItems.length === 0 ? (
-                  <p className="text-[11px] text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-lg px-3 py-2">
+                  <p className="text-[0.6875rem] text-slate-500 bg-slate-50 border border-dashed border-slate-300 rounded-lg px-3 py-2">
                     Add unlimited extra items from Lowe&apos;s (e.g., hurricane ties, shelving, solar light, ramp hardware, or individual primer/paint/caulk) with direct store lookup.
                   </p>
                 ) : (
@@ -2728,14 +2888,14 @@ export default function App() {
                               value={custom.name}
                               onChange={(e) => handleUpdateAdditionalItem(custom.id, { name: e.target.value })}
                               placeholder={`Item #${idx + 1} name or search term (e.g., Simpson H2.5A Hurricane Tie)`}
-                              className="flex-1 min-w-[160px] px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs font-medium focus:border-[#004990] focus:outline-none"
+                              className="flex-1 min-w-[10rem] px-2.5 py-1.5 border border-slate-300 rounded bg-white text-xs font-medium focus:border-[#004990] focus:outline-none"
                             />
 
                             <a
                               href={storeLookupHref}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[11px] shrink-0"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[0.6875rem] shrink-0"
                               title="Look up this item at Lowe's Redding Store #1926"
                             >
                               <Search className="w-3 h-3" />
@@ -2750,7 +2910,7 @@ export default function App() {
                                   handleCheckSingleItemPrice(matchingTakeoffItem, Boolean(aiPriceMeta[custom.id]))
                                 }
                                 disabled={isCheckingAllPrices || isRowChecking}
-                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold text-[11px] cursor-pointer disabled:opacity-60 shrink-0"
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold text-[0.6875rem] cursor-pointer disabled:opacity-60 shrink-0"
                                 title="Check grounded Lowe's price via AI"
                               >
                                 {isRowChecking ? (
@@ -2774,7 +2934,7 @@ export default function App() {
 
                           <div className="grid grid-cols-12 gap-2">
                             <div className="col-span-3">
-                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">Qty</label>
+                              <label className="block text-[0.625rem] text-slate-500 font-medium mb-0.5">Qty</label>
                               <input
                                 type="number"
                                 min="0"
@@ -2790,7 +2950,7 @@ export default function App() {
                             </div>
 
                             <div className="col-span-3">
-                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">Unit</label>
+                              <label className="block text-[0.625rem] text-slate-500 font-medium mb-0.5">Unit</label>
                               <select
                                 value={custom.uom}
                                 onChange={(e) =>
@@ -2807,33 +2967,36 @@ export default function App() {
                             </div>
 
                             <div className="col-span-3">
-                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">
+                              <label className="block text-[0.625rem] text-slate-500 font-medium mb-0.5">
                                 Unit Price ($)
                               </label>
                               <input
-                                type="number"
-                                min="0"
-                                step="0.05"
-                                value={effectivePrice === 0 ? '' : effectivePrice}
-                                placeholder="0.00"
-                                onChange={(e) =>
-                                  handleUpdateAdditionalItem(custom.id, {
-                                    unitPrice: Math.max(0, parseFloat(e.target.value) || 0),
-                                  })
+                                type="text"
+                                inputMode="decimal"
+                                value={
+                                  priceDrafts[custom.id] !== undefined
+                                    ? priceDrafts[custom.id]
+                                    : effectivePrice > 0
+                                      ? effectivePrice.toFixed(2)
+                                      : ''
                                 }
+                                placeholder="0.00"
+                                onFocus={(e) => handlePriceFocus(custom.id, effectivePrice, e)}
+                                onChange={(e) => handlePriceDraftChange(custom.id, e.target.value)}
+                                onBlur={() => handlePriceBlur(custom.id)}
                                 className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-right text-xs focus:border-[#7E1524] focus:outline-none"
                               />
                             </div>
 
                             <div className="col-span-3">
-                              <label className="block text-[10px] text-slate-500 font-medium mb-0.5">
-                                Item # / SKU
+                              <label className="block text-[0.625rem] text-slate-500 font-medium mb-0.5">
+                                Lowe&apos;s Item #
                               </label>
                               <input
                                 type="text"
-                                value={custom.sku}
-                                onChange={(e) => handleUpdateAdditionalItem(custom.id, { sku: e.target.value })}
-                                placeholder="Optional"
+                                value={lowesItemNumbers[custom.id] ?? custom.sku}
+                                onChange={(e) => handleLowesItemNumberChange(custom.id, e.target.value)}
+                                placeholder="Add Lowe's #"
                                 className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-xs focus:border-[#7E1524] focus:outline-none"
                               />
                             </div>
@@ -2847,7 +3010,7 @@ export default function App() {
                                 handleUpdateAdditionalItem(custom.id, { description: e.target.value })
                               }
                               placeholder="Item description / note (size, brand, color, finish, or usage)..."
-                              className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white text-[11px] focus:border-[#7E1524] focus:outline-none"
+                              className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white text-[0.6875rem] focus:border-[#7E1524] focus:outline-none"
                             />
                           </div>
                         </div>
@@ -2883,7 +3046,7 @@ export default function App() {
                       Lumber Waste / Cull Allowance:
                       <span className="font-bold text-[#7E1524] font-mono">{config.wasteFactor}%</span>
                     </span>
-                    <span className="text-[11px] text-slate-500">(Standard: 10%)</span>
+                    <span className="text-[0.6875rem] text-slate-500">(Standard: 10%)</span>
                   </div>
                   <input
                     type="range"
@@ -2902,7 +3065,7 @@ export default function App() {
                       CHYBA Target Profit Margin:
                       <span className="font-bold text-emerald-700 font-mono">{config.profitMargin}%</span>
                     </span>
-                    <span className="text-[11px] text-slate-500">(Youth entrepreneurship)</span>
+                    <span className="text-[0.6875rem] text-slate-500">(Youth entrepreneurship)</span>
                   </div>
                   <input
                     type="range"
@@ -3243,7 +3406,7 @@ export default function App() {
                         <p className="text-xs font-bold text-[#7E1524]">
                           CALIFORNIA HERITAGE YOUTHBUILD ACADEMY
                         </p>
-                        <p className="text-[11px] text-slate-600">
+                        <p className="text-[0.6875rem] text-slate-600">
                           Lumberyard Material Takeoff &amp; Price Inquiry Sheet
                         </p>
                       </div>
@@ -3258,31 +3421,31 @@ export default function App() {
                   {/* 4-Column Metadata Grid */}
                   <div className="grid grid-cols-4 gap-3 text-xs border-b border-black pb-3">
                     <div>
-                      <span className="font-bold block text-[10px] uppercase">Customer / Client:</span>
+                      <span className="font-bold block text-[0.625rem] uppercase">Customer / Client:</span>
                       <div>{jobInfo.customerName || '—'}</div>
                       {jobInfo.customerPhone && (
-                        <div className="text-[10px] text-slate-600">Tel: {jobInfo.customerPhone}</div>
+                        <div className="text-[0.625rem] text-slate-600">Tel: {jobInfo.customerPhone}</div>
                       )}
                       {jobInfo.customerEmail && (
-                        <div className="text-[10px] text-slate-600 break-all">{jobInfo.customerEmail}</div>
+                        <div className="text-[0.625rem] text-slate-600 break-all">{jobInfo.customerEmail}</div>
                       )}
                       {formatSiteAddress(jobInfo) && (
-                        <div className="text-[10px] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
+                        <div className="text-[0.625rem] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
                       )}
                     </div>
                     <div>
-                      <span className="font-bold block text-[10px] uppercase">Student Estimator:</span>
+                      <span className="font-bold block text-[0.625rem] uppercase">Student Estimator:</span>
                       <div>{jobInfo.estimatorName || '—'}</div>
                       {jobInfo.instructorName && (
-                        <div className="text-[10px] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
+                        <div className="text-[0.625rem] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
                       )}
                     </div>
                     <div>
-                      <span className="font-bold block text-[10px] uppercase">Lumber Supplier:</span>
+                      <span className="font-bold block text-[0.625rem] uppercase">Lumber Supplier:</span>
                       <div>{jobInfo.supplierName || '—'}</div>
                     </div>
                     <div>
-                      <span className="font-bold block text-[10px] uppercase">Counter Sales Rep:</span>
+                      <span className="font-bold block text-[0.625rem] uppercase">Counter Sales Rep:</span>
                       <div className="border-b border-black h-4"></div>
                     </div>
                   </div>
@@ -3294,14 +3457,14 @@ export default function App() {
 
                   {jobInfo.notes.trim() && (
                     <div className="bg-amber-50/70 p-2 text-xs border border-amber-300 whitespace-pre-wrap">
-                      <strong className="uppercase text-[10px] block mb-0.5">Project / Bid Notes:</strong>
+                      <strong className="uppercase text-[0.625rem] block mb-0.5">Project / Bid Notes:</strong>
                       {jobInfo.notes.trim()}
                     </div>
                   )}
 
                   {additionalItemsNotes.trim() && (
                     <div className="bg-blue-50/70 p-2 text-xs border border-blue-300 whitespace-pre-wrap">
-                      <strong className="uppercase text-[10px] block mb-0.5">Additional Items Notes:</strong>
+                      <strong className="uppercase text-[0.625rem] block mb-0.5">Additional Items Notes:</strong>
                       {additionalItemsNotes.trim()}
                     </div>
                   )}
@@ -3309,30 +3472,35 @@ export default function App() {
                   {/* Table compact */}
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
-                      <tr className="bg-slate-200 border-b border-black text-[11px] font-bold">
-                        <th className="p-1.5 border border-black w-[45%]">Item Description &amp; Trade Specification</th>
-                        <th className="p-1.5 border border-black text-center w-[10%]">Qty</th>
-                        <th className="p-1.5 border border-black text-center w-[10%]">Unit</th>
-                        <th className="p-1.5 border border-black text-right w-[15%]">Unit Price</th>
-                        <th className="p-1.5 border border-black text-right w-[20%]">Line Total</th>
+                      <tr className="bg-slate-200 border-b border-black text-[0.6875rem] font-bold">
+                        <th className="p-1.5 border border-black w-[41%]">Item Description &amp; Trade Specification</th>
+                        <th className="p-1.5 border border-black text-center w-[14%]">Lowe&apos;s Item #</th>
+                        <th className="p-1.5 border border-black text-center w-[8%]">Qty</th>
+                        <th className="p-1.5 border border-black text-center w-[8%]">Unit</th>
+                        <th className="p-1.5 border border-black text-right w-[14%]">Unit Price</th>
+                        <th className="p-1.5 border border-black text-right w-[15%]">Line Total</th>
                       </tr>
                     </thead>
                     <tbody>
                       {categorizedItems.map((cat, idx) => (
                         <React.Fragment key={idx}>
                           <tr className="bg-slate-100 font-bold">
-                            <td colSpan={5} className="p-1.5 border border-black uppercase text-[10px]">
+                            <td colSpan={6} className="p-1.5 border border-black uppercase text-[0.625rem]">
                               {cat.title}
                             </td>
                           </tr>
                           {cat.items.map((item) => {
                             const price = unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice;
                             const total = item.quantity * price;
+                            const itemNum = (lowesItemNumbers[item.id] || '').trim();
                             return (
                               <tr key={item.id} className="border-b border-slate-300">
                                 <td className="p-1.5 border border-slate-400">
                                   <div className="font-semibold">{item.name}</div>
-                                  <div className="text-[10px] text-slate-600">{item.spec}</div>
+                                  <div className="text-[0.625rem] text-slate-600">{item.spec}</div>
+                                </td>
+                                <td className="p-1.5 border border-slate-400 text-center font-mono text-slate-800">
+                                  {itemNum ? `#${itemNum}` : '________'}
                                 </td>
                                 <td className="p-1.5 border border-slate-400 text-center font-mono font-bold">
                                   {item.quantity}
@@ -3357,7 +3525,7 @@ export default function App() {
                   {/* Totals & Signature */}
                   <div className="border-2 border-black p-3 grid grid-cols-2 gap-4 text-xs">
                     <div>
-                      <div className="font-bold text-[11px] mb-1">MATERIAL COST TOTALS</div>
+                      <div className="font-bold text-[0.6875rem] mb-1">MATERIAL COST TOTALS</div>
                       <div>Materials Subtotal: <strong>${financials.materialsSubtotal.toFixed(2)}</strong></div>
                       <div>Waste &amp; Cull Allowance ({config.wasteFactor}%): ${financials.wasteAllowance.toFixed(2)}</div>
                       <div>Sales Tax ({config.salesTaxRate}%): ${financials.salesTax.toFixed(2)}</div>
@@ -3365,7 +3533,7 @@ export default function App() {
                       <div className="font-bold mt-1 text-sm">TOTAL MATERIAL COST: ${financials.totalMaterialCost.toFixed(2)}</div>
                     </div>
                     <div className="border-l border-black pl-4">
-                      <div className="font-bold text-[11px] mb-1">CHYBA RETAIL ESTIMATE</div>
+                      <div className="font-bold text-[0.6875rem] mb-1">CHYBA RETAIL ESTIMATE</div>
                       <div>Target Contractor Margin: <strong>{config.profitMargin}% (${financials.grossProfit.toFixed(2)})</strong></div>
                       <div className="mt-2 text-base font-black text-[#7E1524]">
                         SUGGESTED RETAIL PRICE: ${financials.retailPrice.toFixed(2)}
@@ -3376,15 +3544,15 @@ export default function App() {
                   <div className="grid grid-cols-3 gap-6 pt-4 text-xs">
                     <div>
                       <div className="border-b border-black h-8"></div>
-                      <div className="font-bold text-[10px] mt-1">Lumberyard Sales Rep Signature</div>
+                      <div className="font-bold text-[0.625rem] mt-1">Lumberyard Sales Rep Signature</div>
                     </div>
                     <div>
                       <div className="border-b border-black h-8"></div>
-                      <div className="font-bold text-[10px] mt-1">Student Estimator Signature</div>
+                      <div className="font-bold text-[0.625rem] mt-1">Student Estimator Signature</div>
                     </div>
                     <div>
                       <div className="border-b border-black h-8"></div>
-                      <div className="font-bold text-[10px] mt-1">CHYBA Trades Instructor Approval</div>
+                      <div className="font-bold text-[0.625rem] mt-1">CHYBA Trades Instructor Approval</div>
                     </div>
                   </div>
                 </div>
@@ -3398,7 +3566,7 @@ export default function App() {
                   <div>
                     <h3 className="font-bold text-slate-900 text-sm">Itemized Bill of Materials (BOM)</h3>
                     <p className="text-xs text-slate-500">
-                      Standard trade purchasing units. Click <span className="text-[#004990] font-semibold">[LOWE&apos;S]</span> links or run AI Price Check for Lowe&apos;s Redding #1926 pricing &amp; specifications.
+                      Standard trade purchasing units. Add Lowe&apos;s Item #s, update any Unit Price directly, click <span className="text-[#004990] font-semibold">[LOWE&apos;S]</span> links, or run AI Price Check for Redding #1926.
                     </p>
                   </div>
                   <button
@@ -3413,10 +3581,10 @@ export default function App() {
                 {/* Lowe's Redding #1926 & AI Price Check Banner */}
                 <div className="no-print px-4 py-2.5 bg-blue-50/80 border-b border-blue-200/90 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-800">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span className="bg-[#004990] text-white font-black text-[9px] px-1.5 py-0.5 rounded-xs tracking-wider shrink-0">
+                    <span className="bg-[#004990] text-white font-black text-[0.5625rem] px-1.5 py-0.5 rounded-xs tracking-wider shrink-0">
                       LOWE&apos;S REDDING #{LOWES_REDDING_STORE.storeNumber}
                     </span>
-                    <span className="text-[11px] sm:text-xs text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="text-[0.6875rem] sm:text-xs text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="inline-flex items-center gap-1 font-medium text-slate-900">
                         <MapPin className="w-3 h-3 text-[#004990] shrink-0" />
                         {LOWES_REDDING_STORE.address}
@@ -3430,7 +3598,7 @@ export default function App() {
                     <button
                       onClick={() => handleCheckAllLowesPrices(false)}
                       disabled={isCheckingAllPrices}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold bg-[#004990] hover:bg-[#003870] disabled:bg-blue-400 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[0.6875rem] font-bold bg-[#004990] hover:bg-[#003870] disabled:bg-blue-400 text-white shadow-2xs transition-colors cursor-pointer disabled:cursor-wait"
                       title="Use Gemini with Google Search grounding to look up current Lowe's pricing for all BOM items"
                     >
                       {isCheckingAllPrices ? (
@@ -3449,7 +3617,7 @@ export default function App() {
                     {Object.keys(aiPriceMeta).length > 0 && !isCheckingAllPrices && (
                       <button
                         onClick={() => handleCheckAllLowesPrices(true)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-white hover:bg-blue-100 text-[#004990] border border-blue-300 transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[0.6875rem] font-semibold bg-white hover:bg-blue-100 text-[#004990] border border-blue-300 transition-colors cursor-pointer"
                         title="Bypass 6-hour cache and re-check all items"
                       >
                         <RefreshCw className="w-3 h-3" />
@@ -3461,7 +3629,7 @@ export default function App() {
                       href={LOWES_REDDING_STORE.storeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[11px] font-bold text-[#004990] hover:underline flex items-center gap-1"
+                      className="text-[0.6875rem] font-bold text-[#004990] hover:underline flex items-center gap-1"
                     >
                       <span>Store #{LOWES_REDDING_STORE.storeNumber} Page</span>
                       <ExternalLink className="w-3 h-3 text-[#004990]" />
@@ -3491,13 +3659,13 @@ export default function App() {
                         )}
                         <span>{priceCheckBanner.title}</span>
                         {priceCheckBanner.modelUsed && (
-                          <span className="text-[10px] font-mono font-normal px-1.5 py-0.5 rounded bg-white/80 border border-slate-300/70 text-slate-600">
+                          <span className="text-[0.625rem] font-mono font-normal px-1.5 py-0.5 rounded bg-white/80 border border-slate-300/70 text-slate-600">
                             {priceCheckBanner.modelUsed}
                           </span>
                         )}
                       </div>
 
-                      <p className="text-[11px] leading-relaxed">{priceCheckBanner.message}</p>
+                      <p className="text-[0.6875rem] leading-relaxed">{priceCheckBanner.message}</p>
 
                       {priceCheckBanner.actionUrl && (
                         <div>
@@ -3505,7 +3673,7 @@ export default function App() {
                             href={priceCheckBanner.actionUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004990] hover:underline"
+                            className="inline-flex items-center gap-1 text-[0.6875rem] font-bold text-[#004990] hover:underline"
                           >
                             <span>Check Google AI Studio Quota &amp; Billing</span>
                             <ExternalLink className="w-3 h-3" />
@@ -3515,7 +3683,7 @@ export default function App() {
 
                       {priceCheckBanner.sources && priceCheckBanner.sources.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1">
+                          <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-slate-500 inline-flex items-center gap-1">
                             <Globe className="w-3 h-3" />
                             Sources:
                           </span>
@@ -3525,7 +3693,7 @@ export default function App() {
                               href={src.url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-300/80 text-[10px] text-[#004990] hover:underline max-w-[220px] truncate"
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-slate-300/80 text-[0.625rem] text-[#004990] hover:underline max-w-[13.75rem] truncate"
                               title={src.url}
                             >
                               <span className="truncate">{src.title}</span>
@@ -3550,11 +3718,11 @@ export default function App() {
                   <table className="w-full text-left takeoff-print-table">
                     <thead>
                       <tr className="bg-slate-100 text-slate-700 border-b border-slate-300 text-xs font-bold uppercase tracking-wider">
-                        <th className="py-2.5 px-3 sm:px-4 w-[45%]">Item Description &amp; Trade Spec</th>
-                        <th className="py-2.5 px-2 text-center w-[10%]">Qty</th>
-                        <th className="py-2.5 px-2 text-center w-[10%]">Unit</th>
-                        <th className="py-2.5 px-3 text-right w-[15%]">Unit Price ($)</th>
-                        <th className="py-2.5 px-3 sm:px-4 text-right w-[20%]">Line Total ($)</th>
+                        <th className="py-2.5 px-3 sm:px-4 w-[46%]">Item Description &amp; Trade Spec</th>
+                        <th className="py-2.5 px-2 text-center w-[8%]">Qty</th>
+                        <th className="py-2.5 px-2 text-center w-[9%]">Unit</th>
+                        <th className="py-2.5 px-3 text-right w-[18%]">Unit Price ($)</th>
+                        <th className="py-2.5 px-3 sm:px-4 text-right w-[19%]">Line Total ($)</th>
                       </tr>
                     </thead>
 
@@ -3562,7 +3730,7 @@ export default function App() {
                       {categorizedItems.map((cat, catIdx) => (
                         <React.Fragment key={catIdx}>
                           <tr className="bg-slate-100/90 font-bold text-slate-900 print-category-header">
-                            <td colSpan={5} className="py-2 px-3 sm:px-4 uppercase text-[11px] tracking-wide border-y border-slate-300 text-[#7E1524]">
+                            <td colSpan={5} className="py-2 px-3 sm:px-4 uppercase text-[0.6875rem] tracking-wide border-y border-slate-300 text-[#7E1524]">
                               {cat.title}
                             </td>
                           </tr>
@@ -3573,8 +3741,22 @@ export default function App() {
                             const aiMeta = aiPriceMeta[item.id];
                             const sourceTag = priceSources[item.id] || 'baseline';
                             const isRowChecking = Boolean(checkingItemIds[item.id]);
-                            const primaryLowesUrl = aiMeta?.productUrl || item.lowesUrl;
-                            const primaryLowesLabel = aiMeta?.productUrl ? "Lowe's Product Page" : 'Check on Lowes.com';
+                            const userItemNumber = (lowesItemNumbers[item.id] || '').trim();
+                            const aiMatchesUserItemNumber =
+                              !userItemNumber ||
+                              aiMeta?.itemNumber?.trim().toLowerCase() === userItemNumber.toLowerCase();
+                            const primaryLowesUrl =
+                              (aiMatchesUserItemNumber ? aiMeta?.productUrl : null) ||
+                              (userItemNumber ? buildLowesSearchUrl(userItemNumber) : item.lowesUrl);
+                            const primaryLowesLabel =
+                              aiMatchesUserItemNumber && aiMeta?.productUrl
+                                ? "Lowe's Product Page"
+                                : userItemNumber
+                                  ? `Lookup #${userItemNumber}`
+                                  : 'Check on Lowes.com';
+                            const searchFallbackUrl = userItemNumber
+                              ? buildLowesSearchUrl(userItemNumber)
+                              : item.lowesUrl;
 
                             return (
                               <tr key={item.id} className="hover:bg-amber-50/40 transition-colors">
@@ -3582,71 +3764,90 @@ export default function App() {
                                   <div className="font-semibold text-slate-900 leading-tight">
                                     {item.name}
                                   </div>
-                                  <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+                                  <div className="text-[0.6875rem] text-slate-500 mt-0.5 leading-tight">
                                     {item.spec}
                                   </div>
-                                  <div className="no-print text-[10px] text-amber-800/90 mt-0.5 flex items-center gap-1 font-mono">
+                                  {userItemNumber && (
+                                    <div className="hidden print:block text-[0.625rem] font-mono text-black mt-0.5">
+                                      Lowe&apos;s Item #: #{userItemNumber}
+                                    </div>
+                                  )}
+                                  <div className="no-print text-[0.625rem] text-amber-800/90 mt-0.5 flex items-center gap-1 font-mono">
                                     <Info className="w-3 h-3 shrink-0" />
                                     <span>{item.explanation}</span>
                                   </div>
 
                                   {aiMeta && (
-                                    <div className="no-print text-[10px] text-blue-900/90 mt-1 bg-blue-50/70 border border-blue-200/70 rounded px-2 py-1">
+                                    <div className="no-print text-[0.625rem] text-blue-900/90 mt-1 bg-blue-50/70 border border-blue-200/70 rounded px-2 py-1">
                                       <span className="font-semibold">{aiMeta.matchedProduct}</span>
                                       {aiMeta.notes && <span className="text-slate-600"> — {aiMeta.notes}</span>}
                                     </div>
                                   )}
 
-                                  {/* Lowe's Product Link & Single-Row AI Check */}
-                                  {primaryLowesUrl && (
-                                    <div className="no-print mt-2 flex flex-wrap items-center gap-2">
+                                  {/* Inline Lowe's Item #, Product Link & Single-Row AI Check */}
+                                  <div className="no-print mt-2 flex flex-wrap items-center gap-1.5">
+                                    <label className="inline-flex items-center rounded border border-slate-300 bg-white hover:border-[#004990]/60 focus-within:border-[#004990] focus-within:ring-2 focus-within:ring-[#004990]/15 overflow-hidden">
+                                      <span className="bg-blue-50 text-[#004990] font-bold text-[0.625rem] px-1.5 py-1 border-r border-blue-200 select-none">
+                                        Item #
+                                      </span>
+                                      <input
+                                        type="text"
+                                        value={lowesItemNumbers[item.id] ?? ''}
+                                        onChange={(e) => handleLowesItemNumberChange(item.id, e.target.value)}
+                                        placeholder="Add Lowe's #"
+                                        aria-label={`Lowe's Item Number for ${item.name}`}
+                                        className="w-24 px-1.5 py-0.5 font-mono text-[0.6875rem] text-slate-900 placeholder:text-slate-400 focus:outline-none bg-white"
+                                      />
+                                    </label>
+
+                                    {primaryLowesUrl && (
                                       <a
                                         href={primaryLowesUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 transition-colors shadow-2xs group cursor-pointer"
-                                        title={`Open ${item.lowesTitle || item.name} on Lowes.com in new tab`}
+                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[0.6875rem] font-semibold bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 transition-colors shadow-2xs group cursor-pointer"
+                                        title={`Open ${userItemNumber ? `Lowe's #${userItemNumber}` : item.lowesTitle || item.name} on Lowes.com in new tab`}
                                       >
-                                        <span className="bg-[#004990] text-white font-black text-[9px] px-1 py-0.2 rounded-xs leading-none">
+                                        <span className="bg-[#004990] text-white font-black text-[0.5625rem] px-1 py-0.2 rounded-xs leading-none">
                                           LOWE&apos;S
                                         </span>
                                         <span className="group-hover:underline">{primaryLowesLabel}</span>
                                         <ExternalLink className="w-3 h-3 text-[#004990]" />
                                       </a>
+                                    )}
 
-                                      {aiMeta?.productUrl && item.lowesUrl && (
-                                        <a
-                                          href={item.lowesUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-[10px] font-medium text-[#004990] hover:underline"
-                                          title="Open Lowe's search results in new tab"
-                                        >
-                                          Search
-                                        </a>
-                                      )}
-
-                                      <button
-                                        onClick={() => handleCheckSingleItemPrice(item, Boolean(aiMeta))}
-                                        disabled={isCheckingAllPrices || isRowChecking}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
-                                        title="Look up grounded Lowe's price estimate for this item"
+                                    {aiMatchesUserItemNumber && aiMeta?.productUrl && searchFallbackUrl && (
+                                      <a
+                                        href={searchFallbackUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[0.625rem] font-medium text-[#004990] hover:underline"
+                                        title="Open Lowe's search results in new tab"
                                       >
-                                        {isRowChecking ? (
-                                          <Loader2 className="w-3 h-3 animate-spin text-[#004990]" />
-                                        ) : (
-                                          <Sparkles className="w-3 h-3 text-[#004990]" />
-                                        )}
-                                        <span>{isRowChecking ? 'Checking...' : 'AI Check'}</span>
-                                      </button>
+                                        Search
+                                      </a>
+                                    )}
 
-                                      {(aiMeta?.itemNumber || item.lowesModel) && (
-                                        <span className="text-[10px] text-slate-400 font-mono hidden md:inline">
-                                          ({aiMeta?.itemNumber ? `Item #${aiMeta.itemNumber}` : item.lowesModel})
-                                        </span>
+                                    <button
+                                      onClick={() => handleCheckSingleItemPrice(item, Boolean(aiMeta))}
+                                      disabled={isCheckingAllPrices || isRowChecking}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[0.6875rem] font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+                                      title="Look up grounded Lowe's price estimate for this item"
+                                    >
+                                      {isRowChecking ? (
+                                        <Loader2 className="w-3 h-3 animate-spin text-[#004990]" />
+                                      ) : (
+                                        <Sparkles className="w-3 h-3 text-[#004990]" />
                                       )}
-                                    </div>
-                                  )}
+                                      <span>{isRowChecking ? 'Checking...' : 'AI Check'}</span>
+                                    </button>
+
+                                    {!userItemNumber && item.lowesModel && item.lowesModel !== 'Custom Item' && (
+                                      <span className="text-[0.625rem] text-slate-400 font-mono hidden md:inline">
+                                        ({item.lowesModel})
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
 
                                 <td className="py-2.5 px-2 text-center align-top font-mono font-bold text-slate-900 text-xs">
@@ -3658,21 +3859,34 @@ export default function App() {
                                 </td>
 
                                 <td className="py-2.5 px-2 sm:px-3 text-right align-top">
-                                  <div className="inline-flex items-center justify-end">
-                                    <span className="text-slate-400 text-xs mr-1">$</span>
+                                  <div className="inline-flex items-center rounded border border-slate-300 bg-white hover:border-[#7E1524]/60 focus-within:border-[#7E1524] focus-within:ring-2 focus-within:ring-[#7E1524]/15 overflow-hidden">
+                                    <span className="px-1.5 text-slate-400 text-xs select-none">$</span>
                                     <input
-                                      type="number"
-                                      step="0.05"
-                                      min="0"
-                                      value={price === 0 ? '' : price}
+                                      type="text"
+                                      inputMode="decimal"
+                                      value={
+                                        priceDrafts[item.id] !== undefined
+                                          ? priceDrafts[item.id]
+                                          : price > 0
+                                            ? price.toFixed(2)
+                                            : ''
+                                      }
                                       placeholder="0.00"
-                                      onChange={(e) => handlePriceChange(item.id, e.target.value)}
-                                      className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-right text-xs focus:border-[#7E1524] focus:bg-white focus:outline-none bg-slate-50/50"
+                                      aria-label={`Unit price for ${item.name}`}
+                                      onFocus={(e) => handlePriceFocus(item.id, price, e)}
+                                      onChange={(e) => handlePriceDraftChange(item.id, e.target.value)}
+                                      onBlur={() => handlePriceBlur(item.id)}
+                                      className="w-20 pr-2 py-1 font-mono text-right text-xs font-semibold text-slate-900 focus:outline-none bg-white"
                                     />
                                   </div>
                                   <div className="no-print mt-1 flex justify-end">
                                     <span
-                                      className={`inline-block text-[9px] font-semibold px-1.5 py-0.5 rounded border ${
+                                      title={
+                                        sourceTag === 'manual' && DEFAULT_BASELINE_PRICES[item.id] !== undefined
+                                          ? `Baseline: $${item.defaultPrice.toFixed(2)}`
+                                          : undefined
+                                      }
+                                      className={`inline-block text-[0.5625rem] font-semibold px-1.5 py-0.5 rounded border ${
                                         sourceTag === 'ai_redding'
                                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                                           : sourceTag === 'ai_estimate'
@@ -3739,7 +3953,7 @@ export default function App() {
                   <div className="flex justify-between text-slate-600">
                     <span className="flex items-center gap-1">
                       Lumber Waste &amp; Cull ({config.wasteFactor}%):
-                      <span className="text-[10px] text-slate-400">(Built into BOM)</span>
+                      <span className="text-[0.625rem] text-slate-400">(Built into BOM)</span>
                     </span>
                     <span className="font-mono font-medium text-slate-600">
                       ≈ ${financials.wasteAllowance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -3769,7 +3983,7 @@ export default function App() {
                 </div>
 
                 <div className="space-y-3 bg-[#FDF8EE] p-4 rounded-lg border border-amber-300/80">
-                  <div className="text-[11px] text-[#7E1524] font-bold uppercase tracking-wide flex items-center justify-between font-cinzel">
+                  <div className="text-[0.6875rem] text-[#7E1524] font-bold uppercase tracking-wide flex items-center justify-between font-cinzel">
                     <span>CHYBA Student Business Pricing</span>
                     <span className="text-emerald-700 font-mono">+{config.profitMargin}%</span>
                   </div>
@@ -3784,7 +3998,7 @@ export default function App() {
                   <div className="pt-2 border-t border-amber-300 flex justify-between items-baseline">
                     <div>
                       <div className="text-xs font-bold text-slate-900">Suggested Customer Retail Bid:</div>
-                      <div className="text-[10px] text-slate-500">Materials + Tax + Delivery + Target Margin</div>
+                      <div className="text-[0.625rem] text-slate-500">Materials + Tax + Delivery + Target Margin</div>
                     </div>
                     <div className="text-xl font-black text-[#7E1524] font-mono">
                       ${financials.retailPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -3867,7 +4081,7 @@ export default function App() {
                       <div className="text-xs font-bold text-[#7E1524]">
                         CALIFORNIA HERITAGE YOUTHBUILD ACADEMY
                       </div>
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-[0.6875rem] text-slate-600">
                         Lumberyard Material Takeoff &amp; Counter Inquiry Sheet
                       </div>
                     </div>
@@ -3881,31 +4095,31 @@ export default function App() {
                 {/* 4-column metadata */}
                 <div className="grid grid-cols-4 gap-3 text-xs border-b border-black pb-3">
                   <div>
-                    <span className="font-bold block text-[10px] uppercase text-black">Customer / Client:</span>
+                    <span className="font-bold block text-[0.625rem] uppercase text-black">Customer / Client:</span>
                     <div className="font-medium">{jobInfo.customerName || '—'}</div>
                     {jobInfo.customerPhone && (
-                      <div className="text-[10px] text-slate-600">Tel: {jobInfo.customerPhone}</div>
+                      <div className="text-[0.625rem] text-slate-600">Tel: {jobInfo.customerPhone}</div>
                     )}
                     {jobInfo.customerEmail && (
-                      <div className="text-[10px] text-slate-600 break-all">{jobInfo.customerEmail}</div>
+                      <div className="text-[0.625rem] text-slate-600 break-all">{jobInfo.customerEmail}</div>
                     )}
                     {formatSiteAddress(jobInfo) && (
-                      <div className="text-[10px] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
+                      <div className="text-[0.625rem] text-slate-600 mt-0.5">Site: {formatSiteAddress(jobInfo)}</div>
                     )}
                   </div>
                   <div>
-                    <span className="font-bold block text-[10px] uppercase text-black">Student Estimator:</span>
+                    <span className="font-bold block text-[0.625rem] uppercase text-black">Student Estimator:</span>
                     <div className="font-medium">{jobInfo.estimatorName || '—'}</div>
                     {jobInfo.instructorName && (
-                      <div className="text-[10px] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
+                      <div className="text-[0.625rem] text-slate-600 mt-0.5">Instructor: {jobInfo.instructorName}</div>
                     )}
                   </div>
                   <div>
-                    <span className="font-bold block text-[10px] uppercase text-black">Supplier / Yard:</span>
+                    <span className="font-bold block text-[0.625rem] uppercase text-black">Supplier / Yard:</span>
                     <div className="font-medium">{jobInfo.supplierName || '—'}</div>
                   </div>
                   <div>
-                    <span className="font-bold block text-[10px] uppercase text-black">Counter Sales Rep:</span>
+                    <span className="font-bold block text-[0.625rem] uppercase text-black">Counter Sales Rep:</span>
                     <div className="border-b border-black h-4"></div>
                   </div>
                 </div>
@@ -3917,14 +4131,14 @@ export default function App() {
 
                 {jobInfo.notes.trim() && (
                   <div className="bg-amber-50/70 p-2 text-xs border border-amber-300 whitespace-pre-wrap">
-                    <strong className="uppercase text-[10px] block mb-0.5 text-black">Project / Bid Notes:</strong>
+                    <strong className="uppercase text-[0.625rem] block mb-0.5 text-black">Project / Bid Notes:</strong>
                     {jobInfo.notes.trim()}
                   </div>
                 )}
 
                 {additionalItemsNotes.trim() && (
                   <div className="bg-blue-50/70 p-2 text-xs border border-blue-300 whitespace-pre-wrap">
-                    <strong className="uppercase text-[10px] block mb-0.5 text-black">Additional Items Notes:</strong>
+                    <strong className="uppercase text-[0.625rem] block mb-0.5 text-black">Additional Items Notes:</strong>
                     {additionalItemsNotes.trim()}
                   </div>
                 )}
@@ -3932,30 +4146,35 @@ export default function App() {
                 {/* Takeoff Table */}
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-slate-200 border-b border-black text-[11px] font-bold">
-                      <th className="p-1.5 border border-black w-[45%]">Item Description &amp; Trade Specification</th>
-                      <th className="p-1.5 border border-black text-center w-[10%]">Qty</th>
-                      <th className="p-1.5 border border-black text-center w-[10%]">Unit</th>
-                      <th className="p-1.5 border border-black text-right w-[15%]">Unit Price</th>
-                      <th className="p-1.5 border border-black text-right w-[20%]">Line Total</th>
+                    <tr className="bg-slate-200 border-b border-black text-[0.6875rem] font-bold">
+                      <th className="p-1.5 border border-black w-[41%]">Item Description &amp; Trade Specification</th>
+                      <th className="p-1.5 border border-black text-center w-[14%]">Lowe&apos;s Item #</th>
+                      <th className="p-1.5 border border-black text-center w-[8%]">Qty</th>
+                      <th className="p-1.5 border border-black text-center w-[8%]">Unit</th>
+                      <th className="p-1.5 border border-black text-right w-[14%]">Unit Price</th>
+                      <th className="p-1.5 border border-black text-right w-[15%]">Line Total</th>
                     </tr>
                   </thead>
                   <tbody>
                     {categorizedItems.map((cat, idx) => (
                       <React.Fragment key={idx}>
                         <tr className="bg-slate-100 font-bold">
-                          <td colSpan={5} className="p-1.5 border border-black uppercase text-[10px]">
+                          <td colSpan={6} className="p-1.5 border border-black uppercase text-[0.625rem]">
                             {cat.title}
                           </td>
                         </tr>
                         {cat.items.map((item) => {
                           const price = unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice;
                           const total = item.quantity * price;
+                          const itemNum = (lowesItemNumbers[item.id] || '').trim();
                           return (
                             <tr key={item.id} className="border-b border-slate-300">
                               <td className="p-1.5 border border-slate-400">
                                 <div className="font-semibold">{item.name}</div>
-                                <div className="text-[10px] text-slate-600">{item.spec}</div>
+                                <div className="text-[0.625rem] text-slate-600">{item.spec}</div>
+                              </td>
+                              <td className="p-1.5 border border-slate-400 text-center font-mono text-slate-800">
+                                {itemNum ? `#${itemNum}` : '________'}
                               </td>
                               <td className="p-1.5 border border-slate-400 text-center font-mono font-bold">
                                 {item.quantity}
@@ -3980,7 +4199,7 @@ export default function App() {
                 {/* Financial Summary */}
                 <div className="border-2 border-black p-3 grid grid-cols-2 gap-4 text-xs">
                   <div>
-                    <div className="font-bold text-[11px] mb-1">MATERIAL COST TOTALS</div>
+                    <div className="font-bold text-[0.6875rem] mb-1">MATERIAL COST TOTALS</div>
                     <div>Materials Subtotal: <strong>${financials.materialsSubtotal.toFixed(2)}</strong></div>
                     <div>Waste &amp; Cull Allowance ({config.wasteFactor}%): ${financials.wasteAllowance.toFixed(2)}</div>
                     <div>Sales Tax ({config.salesTaxRate}%): ${financials.salesTax.toFixed(2)}</div>
@@ -3988,7 +4207,7 @@ export default function App() {
                     <div className="font-bold mt-1 text-sm">TOTAL MATERIAL COST: ${financials.totalMaterialCost.toFixed(2)}</div>
                   </div>
                   <div className="border-l border-black pl-4">
-                    <div className="font-bold text-[11px] mb-1">CHYBA RETAIL ESTIMATE</div>
+                    <div className="font-bold text-[0.6875rem] mb-1">CHYBA RETAIL ESTIMATE</div>
                     <div>Target Contractor Margin: <strong>{config.profitMargin}% (${financials.grossProfit.toFixed(2)})</strong></div>
                     <div className="mt-2 text-base font-black text-[#7E1524]">
                       SUGGESTED RETAIL PRICE: ${financials.retailPrice.toFixed(2)}
@@ -4000,15 +4219,15 @@ export default function App() {
                 <div className="grid grid-cols-3 gap-6 pt-4 text-xs">
                   <div>
                     <div className="border-b border-black h-8"></div>
-                    <div className="font-bold text-[10px] mt-1">Lumberyard Sales Rep Signature</div>
+                    <div className="font-bold text-[0.625rem] mt-1">Lumberyard Sales Rep Signature</div>
                   </div>
                   <div>
                     <div className="border-b border-black h-8"></div>
-                    <div className="font-bold text-[10px] mt-1">Student Estimator Signature</div>
+                    <div className="font-bold text-[0.625rem] mt-1">Student Estimator Signature</div>
                   </div>
                   <div>
                     <div className="border-b border-black h-8"></div>
-                    <div className="font-bold text-[10px] mt-1">CHYBA Trades Instructor Approval</div>
+                    <div className="font-bold text-[0.625rem] mt-1">CHYBA Trades Instructor Approval</div>
                   </div>
                 </div>
               </div>
@@ -4063,7 +4282,7 @@ export default function App() {
                       {LOWES_REDDING_STORE.name} &mdash; Store #{LOWES_REDDING_STORE.storeNumber}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-600 mt-0.5">
+                  <div className="text-[0.6875rem] text-slate-600 mt-0.5">
                     {LOWES_REDDING_STORE.address} &middot; Pro Desk: <strong>{LOWES_REDDING_STORE.proDeskPhone}</strong> &middot; Main: {LOWES_REDDING_STORE.mainPhone}
                   </div>
                 </div>
@@ -4071,7 +4290,7 @@ export default function App() {
                   href={LOWES_REDDING_STORE.storeUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-[#004990] hover:underline"
+                  className="inline-flex items-center gap-1 text-[0.6875rem] font-bold text-[#004990] hover:underline"
                 >
                   <span>Store #{LOWES_REDDING_STORE.storeNumber}</span>
                   <ExternalLink className="w-3 h-3" />
@@ -4195,7 +4414,7 @@ export default function App() {
                         {hasUnsavedChanges ? 'Unsaved changes' : 'All changes saved'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[0.6875rem] text-slate-500 mt-0.5">
                       {lastSavedAt
                         ? `Last saved: ${new Date(lastSavedAt).toLocaleString()}`
                         : 'Not yet added to Saved Bids list (auto-saved as working draft)'}
@@ -4230,7 +4449,7 @@ export default function App() {
                     <Share2 className="w-4 h-4" />
                     Share With Another User
                   </h4>
-                  <p className="text-[11px] text-slate-600 mt-1">
+                  <p className="text-[0.6875rem] text-slate-600 mt-1">
                     Send your current working bid (customer contact, site address, notes, shed specs, and unit prices) to another user of this app.
                   </p>
                 </div>
@@ -4264,7 +4483,7 @@ export default function App() {
 
                 {typeof window !== 'undefined' &&
                   (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && (
-                    <div className="text-[11px] text-blue-900 bg-white/80 border border-blue-200 rounded-lg px-3 py-2">
+                    <div className="text-[0.6875rem] text-blue-900 bg-white/80 border border-blue-200 rounded-lg px-3 py-2">
                       <strong>Sharing across computers:</strong> Since this app is running on <code>localhost</code>, send the <strong>CHYBA1 Share Code</strong> or <strong>.chyba.json file</strong> to the other user (or append the <code>#bid=...</code> hash from the copied link onto your hosted URL).
                     </div>
                   )}
@@ -4278,7 +4497,7 @@ export default function App() {
                       <Upload className="w-4 h-4 text-[#7E1524]" />
                       Import Bid From Another User
                     </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
+                    <p className="text-[0.6875rem] text-slate-500 mt-0.5">
                       Paste a Share Link, CHYBA1 Share Code, or upload a <code>.chyba.json</code> file.
                     </p>
                   </div>
@@ -4307,7 +4526,7 @@ export default function App() {
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
                   placeholder="Paste CHYBA1:... share code, #bid=... share link, or bid JSON here..."
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-[11px] focus:border-[#7E1524] focus:outline-none"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-[0.6875rem] focus:border-[#7E1524] focus:outline-none"
                 />
 
                 <div className="flex justify-end">
@@ -4351,16 +4570,16 @@ export default function App() {
                               <span className="font-mono text-[#7E1524]">{bid.jobInfo.projectId || 'Untitled'}</span>
                               <span>&mdash; {bid.jobInfo.customerName || 'No client'}</span>
                               {isActive && (
-                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#7E1524] text-white">
+                                <span className="text-[0.625rem] font-semibold px-1.5 py-0.5 rounded bg-[#7E1524] text-white">
                                   Active
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] text-slate-600">
+                            <div className="text-[0.6875rem] text-slate-600">
                               {bid.config.width}&apos;×{bid.config.length}&apos;×{bid.config.wallHeight}&apos; {bid.config.roofStyle}
                               {addr ? ` · ${addr}` : ''}
                             </div>
-                            <div className="text-[10px] text-slate-400">
+                            <div className="text-[0.625rem] text-slate-400">
                               Saved {new Date(bid.savedAt).toLocaleString()}
                             </div>
                           </div>
@@ -4369,7 +4588,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleLoadSavedBid(bid)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#7E1524] hover:bg-[#68101C] text-white font-semibold text-[11px] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#7E1524] hover:bg-[#68101C] text-white font-semibold text-[0.6875rem] cursor-pointer"
                             >
                               <FolderOpen className="w-3 h-3" />
                               <span>Load</span>
@@ -4377,7 +4596,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleCopyShareCode(bid)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[11px] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-[#004990] border border-blue-200 font-semibold text-[0.6875rem] cursor-pointer"
                               title="Copy CHYBA1 share code"
                             >
                               <Copy className="w-3 h-3" />
@@ -4386,7 +4605,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleDownloadBidFile(bid)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold text-[11px] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 font-semibold text-[0.6875rem] cursor-pointer"
                               title="Download .chyba.json"
                             >
                               <Download className="w-3 h-3" />
@@ -4395,7 +4614,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handleDeleteSavedBid(bid.saveId)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-red-50 text-red-700 border border-red-200 font-semibold text-[11px] cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-red-50 text-red-700 border border-red-200 font-semibold text-[0.6875rem] cursor-pointer"
                               title="Delete saved bid"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -4424,7 +4643,7 @@ export default function App() {
 
       {/* FOOTER */}
       <footer className="no-print border-t border-slate-200 bg-white py-4 mt-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
+        <div className="max-w-[85rem] mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
           <div className="flex items-center gap-2">
             <span className="font-bold text-[#7E1524] font-cinzel">California Heritage YouthBuild Academy (CHYBA)</span>
             <span>&middot;</span>
