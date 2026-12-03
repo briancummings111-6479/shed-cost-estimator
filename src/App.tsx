@@ -47,6 +47,7 @@ import {
   Search,
   ArrowLeftRight
 } from 'lucide-react';
+import BlueprintSchematicPanel from './components/BlueprintSchematicPanel';
 import SubstituteItemModal, { type SubstitutionTargetItem } from './components/SubstituteItemModal';
 import {
   calculateSubstitutedQuantity,
@@ -3718,154 +3719,11 @@ export default function App() {
 
             {/* TAB: SCHEMATIC */}
             {activeTab === 'schematic' && (
-              <div className="no-print bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-                  <div>
-                    <h3 className="font-bold text-slate-900 text-sm">2D Architectural Blueprint &amp; Framing Schematic</h3>
-                    <p className="text-xs text-slate-500">Proportional model rendered from CHYBA shed dimensions</p>
-                  </div>
-                  <button
-                    onClick={() => setActiveTab('takeoff')}
-                    className="text-xs text-[#7E1524] font-semibold hover:underline cursor-pointer"
-                  >
-                    Back to Takeoff Table &rarr;
-                  </button>
-                </div>
-
-                {/* SVG Blueprint */}
-                <div className="bg-slate-900 rounded-lg p-6 flex flex-col items-center justify-center text-white border border-slate-800">
-                  <div className="w-full max-w-lg">
-                    <svg viewBox="0 0 500 320" className="w-full h-auto drop-shadow-md">
-                      <defs>
-                        <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
-                          <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1e293b" strokeWidth="0.8" />
-                        </pattern>
-                      </defs>
-                      <rect width="500" height="320" fill="#0f172a" />
-                      <rect width="500" height="320" fill="url(#grid)" />
-
-                      {/* Ground line */}
-                      <line x1="20" y1="280" x2="480" y2="280" stroke="#475569" strokeWidth="2" strokeDasharray="6,4" />
-                      <text x="30" y="295" fill="#64748b" fontSize="10" fontFamily="monospace">GRADE ELEVATION</text>
-
-                      {/* Foundation */}
-                      {config.foundationType !== 'Concrete Slab (No Wooden Floor)' ? (
-                        <>
-                          <rect x="70" y="268" width="360" height="12" fill="#78350f" stroke="#b45309" strokeWidth="1.5" rx="1" />
-                          <text x="250" y="278" fill="#fef3c7" fontSize="9" textAnchor="middle" fontWeight="bold">
-                            {config.width <= 10 ? '3x' : '4x'} 4x4 PT SKIDS ON GRADE
-                          </text>
-                        </>
-                      ) : (
-                        <>
-                          <rect x="65" y="272" width="370" height="8" fill="#94a3b8" stroke="#cbd5e1" strokeWidth="1.5" />
-                          <text x="250" y="279" fill="#0f172a" fontSize="8" textAnchor="middle" fontWeight="bold">
-                            4&quot; CONCRETE SLAB WITH SILL SEALER GASKET
-                          </text>
-                        </>
-                      )}
-
-                      {/* Walls */}
-                      <rect
-                        x="80"
-                        y={config.wallHeight === 8 ? "130" : "150"}
-                        width="340"
-                        height={config.wallHeight === 8 ? "138" : "118"}
-                        fill="#1e293b"
-                        stroke="#f59e0b"
-                        strokeWidth="2"
-                      />
-
-                      {/* Door */}
-                      {config.doorType.includes('Double') ? (
-                        <g>
-                          <rect
-                            x="190"
-                            y={config.wallHeight === 8 ? "160" : "175"}
-                            width="120"
-                            height={config.wallHeight === 8 ? "108" : "93"}
-                            fill="#0f172a"
-                            stroke="#38bdf8"
-                            strokeWidth="2"
-                          />
-                          <line
-                            x1="250"
-                            y1={config.wallHeight === 8 ? "160" : "175"}
-                            x2="250"
-                            y2="268"
-                            stroke="#38bdf8"
-                            strokeWidth="1.5"
-                          />
-                          <text x="250" y="210" fill="#38bdf8" fontSize="10" textAnchor="middle" fontWeight="bold">
-                            {config.doorType.split(' ')[0]} DOUBLE DOOR
-                          </text>
-                        </g>
-                      ) : (
-                        <g>
-                          <rect
-                            x="220"
-                            y={config.wallHeight === 8 ? "160" : "175"}
-                            width="60"
-                            height={config.wallHeight === 8 ? "108" : "93"}
-                            fill="#0f172a"
-                            stroke="#38bdf8"
-                            strokeWidth="2"
-                          />
-                          <circle cx="230" cy={config.wallHeight === 8 ? "215" : "220"} r="2" fill="#f59e0b" />
-                          <text x="250" y="215" fill="#38bdf8" fontSize="9" textAnchor="middle" fontWeight="bold">
-                            36&quot; ENTRY
-                          </text>
-                        </g>
-                      )}
-
-                      {/* Roof Profile */}
-                      {config.roofStyle === 'Gable' ? (
-                        (() => {
-                          const peakY = config.wallHeight === 8
-                            ? 130 - (config.roofPitch * 10)
-                            : 150 - (config.roofPitch * 10);
-                          const overhangX = config.overhang === 12 ? 20 : 10;
-                          return (
-                            <g>
-                              <polygon
-                                points={`250,${peakY} ${420 + overhangX},${config.wallHeight === 8 ? 130 : 150} ${80 - overhangX},${config.wallHeight === 8 ? 130 : 150}`}
-                                fill="#1e293b"
-                                stroke="#f59e0b"
-                                strokeWidth="2.5"
-                              />
-                              <text x="250" y={peakY - 8} fill="#f59e0b" fontSize="10" textAnchor="middle" fontWeight="bold">
-                                {config.roofPitch}/12 GABLE PITCH
-                              </text>
-                            </g>
-                          );
-                        })()
-                      ) : (
-                        (() => {
-                          const highY = (config.wallHeight === 8 ? 130 : 150) - (config.roofPitch * 14);
-                          const lowY = config.wallHeight === 8 ? 130 : 150;
-                          return (
-                            <g>
-                              <polygon
-                                points={`70,${highY} 430,${lowY} 420,${lowY} 80,${lowY}`}
-                                fill="#1e293b"
-                                stroke="#f59e0b"
-                                strokeWidth="2.5"
-                              />
-                              <text x="250" y={highY + 15} fill="#f59e0b" fontSize="10" textAnchor="middle" fontWeight="bold">
-                                {config.roofPitch}/12 LEAN-TO SINGLE SLOPE
-                              </text>
-                            </g>
-                          );
-                        })()
-                      )}
-
-                      <text x="250" y="310" fill="#94a3b8" fontSize="11" textAnchor="middle" fontFamily="monospace">
-                        CHYBA SPEC: {config.width}&apos;W × {config.length}&apos;L × {config.wallHeight}&apos;H &middot; {config.studSpacing}&quot; O.C.
-                      </text>
-                    </svg>
-                  </div>
-                </div>
-              </div>
+              <BlueprintSchematicPanel
+                config={config}
+                jobInfo={jobInfo}
+                onBackToTakeoff={() => setActiveTab('takeoff')}
+              />
             )}
 
             {/* TAB: ON-SCREEN OFFICIAL PRINT PREVIEW VIEW */}
