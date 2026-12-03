@@ -44,8 +44,15 @@ import {
   Mail,
   Link2,
   Plus,
-  Search
+  Search,
+  ArrowLeftRight
 } from 'lucide-react';
+import SubstituteItemModal, { type SubstitutionTargetItem } from './components/SubstituteItemModal';
+import {
+  calculateSubstitutedQuantity,
+  type ItemSubstitution,
+  type TakeoffRequirement,
+} from './lib/itemSubstitutions';
 import {
   buildLowesSearchUrl,
   LOWES_CATALOG,
@@ -70,6 +77,7 @@ import {
   formatSiteAddress,
   listSavedBids,
   loadWorkingDraft,
+  normalizeItemSubstitutions,
   saveWorkingDraft,
   upsertSavedBid,
   type AdditionalSupplierItem,
@@ -114,6 +122,17 @@ interface MaterialItem {
   lowesModel?: string;
   lowesTitle?: string;
   lowesSearchQuery?: string;
+  requirement?: TakeoffRequirement;
+  substitution?: ItemSubstitution;
+  originalItem?: {
+    name: string;
+    spec: string;
+    quantity: number;
+    uom: MaterialUom;
+    defaultPrice: number;
+    explanation: string;
+  };
+  substitutionWarning?: string;
 }
 
 interface PriceCheckBannerState {
@@ -249,6 +268,8 @@ export default function App() {
   const [unitPrices, setUnitPrices] = useState<Record<string, number>>(() => ({ ...DEFAULT_BASELINE_PRICES }));
   const [priceSources, setPriceSources] = useState<Record<string, PriceSourceTag>>(() => buildDefaultPriceSources());
   const [lowesItemNumbers, setLowesItemNumbers] = useState<Record<string, string>>({});
+  const [itemSubstitutions, setItemSubstitutions] = useState<Record<string, ItemSubstitution>>({});
+  const [substitutingItemId, setSubstitutingItemId] = useState<string | null>(null);
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [additionalItems, setAdditionalItems] = useState<AdditionalSupplierItem[]>([]);
   const [additionalItemsNotes, setAdditionalItemsNotes] = useState<string>('');
@@ -333,6 +354,7 @@ export default function App() {
   const buildCurrentBidPayload = (saveIdOverride?: string, savedAtOverride?: string): SavedBidPayload => {
     const labelProject = jobInfo.projectId.trim() || 'Untitled Project';
     const labelCustomer = jobInfo.customerName.trim() || 'Customer';
+    const cleanSubs = normalizeItemSubstitutions(itemSubstitutions);
     return {
       schemaVersion: 1,
       saveId: saveIdOverride || currentSaveId,
@@ -343,6 +365,7 @@ export default function App() {
       unitPrices,
       priceSources,
       lowesItemNumbers: cleanLowesItemNumberMap(lowesItemNumbers),
+      ...(Object.keys(cleanSubs).length > 0 ? { itemSubstitutions: cleanSubs } : {}),
       additionalItems,
       additionalItemsNotes,
     };
@@ -363,6 +386,7 @@ export default function App() {
       setUnitPrices(mergeWithBaselinePrices(sharedFromUrl.unitPrices, sharedFromUrl.additionalItems));
       setPriceSources(mergeWithBaselineSources(sharedFromUrl.priceSources));
       setLowesItemNumbers(mergeLowesItemNumbers(sharedFromUrl.lowesItemNumbers, sharedFromUrl.additionalItems));
+      setItemSubstitutions(normalizeItemSubstitutions(sharedFromUrl.itemSubstitutions));
       setPriceDrafts({});
       setCurrentSaveId(createSaveId());
       setLastSavedAt(null);
@@ -389,6 +413,7 @@ export default function App() {
       setUnitPrices(mergeWithBaselinePrices(draft.unitPrices, draft.additionalItems));
       setPriceSources(mergeWithBaselineSources(draft.priceSources));
       setLowesItemNumbers(mergeLowesItemNumbers(draft.lowesItemNumbers, draft.additionalItems));
+      setItemSubstitutions(normalizeItemSubstitutions(draft.itemSubstitutions));
       setPriceDrafts({});
       setCurrentSaveId(draft.saveId);
       const matchingSaved = existingSaved.find((b) => b.saveId === draft.saveId);
@@ -415,7 +440,7 @@ export default function App() {
       return;
     }
     setHasUnsavedChanges(true);
-  }, [jobInfo, config, unitPrices, priceSources, lowesItemNumbers, additionalItems, additionalItemsNotes]);
+  }, [jobInfo, config, unitPrices, priceSources, lowesItemNumbers, itemSubstitutions, additionalItems, additionalItemsNotes]);
 
   const showNoticeToast = (message: string) => {
     setPrintSuccessNotice(message);
@@ -479,6 +504,8 @@ export default function App() {
     setUnitPrices(mergeWithBaselinePrices(bid.unitPrices, bid.additionalItems));
     setPriceSources(mergeWithBaselineSources(bid.priceSources));
     setLowesItemNumbers(mergeLowesItemNumbers(bid.lowesItemNumbers, bid.additionalItems));
+    setItemSubstitutions(normalizeItemSubstitutions(bid.itemSubstitutions));
+    setSubstitutingItemId(null);
     setPriceDrafts({});
     setCurrentSaveId(saveIdToUse);
     setLastSavedAt(isSavedLocally ? bid.savedAt : null);
@@ -724,6 +751,20 @@ export default function App() {
       }
       return next;
     });
+    setItemSubstitutions((prev) => {
+      if (!prev[id]) return prev;
+      const trimmed = clean.trim();
+      const updatedSub: ItemSubstitution = { ...prev[id] };
+      if (trimmed) {
+        updatedSub.itemNumber = trimmed;
+      } else {
+        delete updatedSub.itemNumber;
+      }
+      return {
+        ...prev,
+        [id]: updatedSub,
+      };
+    });
     setAdditionalItems((prev) =>
       prev.some((item) => item.id === id)
         ? prev.map((item) => (item.id === id ? { ...item, sku: clean } : item))
@@ -731,20 +772,128 @@ export default function App() {
     );
   };
 
+  const handleApplySubstitution = (
+    sub: ItemSubstitution,
+    nextUnitPrice: number | undefined,
+    nextPriceSource: PriceSourceTag | undefined,
+    aiResult?: LowesPriceResult,
+  ) => {
+    const id = sub.targetItemId;
+    setItemSubstitutions((prev) => ({
+      ...prev,
+      [id]: sub,
+    }));
+    setLowesItemNumbers((prev) => {
+      const next = { ...prev };
+      const cleanNum = (sub.itemNumber || '').trim().slice(0, 64);
+      if (cleanNum) {
+        next[id] = cleanNum;
+      } else {
+        delete next[id];
+      }
+      return next;
+    });
+    if (nextUnitPrice !== undefined) {
+      setUnitPrices((prev) => ({
+        ...prev,
+        [id]: nextUnitPrice,
+      }));
+      setPriceSources((prev) => ({
+        ...prev,
+        [id]: nextPriceSource || 'manual',
+      }));
+      setPriceDrafts((prev) => {
+        if (prev[id] === undefined) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
+    setAiPriceMeta((prev) => {
+      const next = { ...prev };
+      if (aiResult) {
+        next[id] = aiResult;
+      } else {
+        delete next[id];
+      }
+      return next;
+    });
+    setSubstitutingItemId(null);
+    showNoticeToast(`Substituted "${sub.name}"`);
+  };
+
+  const handleRevertSubstitution = (itemId: string) => {
+    setItemSubstitutions((prev) => {
+      if (!prev[itemId]) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    if (DEFAULT_BASELINE_PRICES[itemId] !== undefined) {
+      setUnitPrices((prev) => ({
+        ...prev,
+        [itemId]: DEFAULT_BASELINE_PRICES[itemId],
+      }));
+      setPriceSources((prev) => ({
+        ...prev,
+        [itemId]: 'baseline',
+      }));
+    }
+    setLowesItemNumbers((prev) => {
+      if (prev[itemId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setPriceDrafts((prev) => {
+      if (prev[itemId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setAiPriceMeta((prev) => {
+      if (prev[itemId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setSubstitutingItemId((curr) => (curr === itemId ? null : curr));
+    showNoticeToast('Reverted item to default CHYBA specification');
+  };
+
   const resetToBaseline = () => {
-    setUnitPrices((prev) => ({
-      ...prev,
-      ...DEFAULT_BASELINE_PRICES,
-    }));
-    setPriceSources((prev) => ({
-      ...prev,
-      ...buildDefaultPriceSources(),
-    }));
-    setPriceDrafts({});
+    setUnitPrices((prev) => {
+      const next = { ...prev };
+      Object.entries(DEFAULT_BASELINE_PRICES).forEach(([k, v]) => {
+        if (!itemSubstitutions[k]) {
+          next[k] = v;
+        }
+      });
+      return next;
+    });
+    setPriceSources((prev) => {
+      const next = { ...prev };
+      Object.keys(DEFAULT_BASELINE_PRICES).forEach((k) => {
+        if (!itemSubstitutions[k]) {
+          next[k] = 'baseline';
+        }
+      });
+      return next;
+    });
+    setPriceDrafts((prev) => {
+      const next: Record<string, string> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        if (itemSubstitutions[k]) next[k] = v;
+      });
+      return next;
+    });
     setAiPriceMeta((prev) => {
       const next: Record<string, LowesPriceResult> = {};
       additionalItems.forEach((item) => {
         if (prev[item.id]) next[item.id] = prev[item.id];
+      });
+      Object.keys(itemSubstitutions).forEach((id) => {
+        if (prev[id]) next[id] = prev[id];
       });
       return next;
     });
@@ -871,6 +1020,13 @@ export default function App() {
         uom: 'ROLL',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_sill_sealer'],
         explanation: `Perimeter (${perimeter}') / 50' roll = ${sillSealerRolls} roll(s)`,
+        requirement: {
+          kind: 'linear_run',
+          totalLinearFt: perimeter,
+          defaultLengthFt: 50,
+          minQuantity: 1,
+          runLabel: 'perimeter sill plate',
+        },
       });
 
       const wedgeAnchors = Math.ceil(perimeter / 4) + 4;
@@ -884,6 +1040,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_slab_anchors'],
         explanation: `Perimeter (${perimeter}') / 4' spacing + 4 corner anchors = ${wedgeAnchors} pcs`,
+        requirement: {
+          kind: 'count',
+          requiredUnits: wedgeAnchors,
+          defaultPackCount: 1,
+          unitLabel: 'concrete wedge anchors',
+        },
       });
     } else {
       const skidCount = width <= 10 ? 3 : 4;
@@ -897,6 +1059,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_skids_pt'],
         explanation: `Width ${width}' requires ${skidCount} skids along ${length}' length`,
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: skidCount,
+          pieceLengthFt: length,
+          defaultLengthFt: length,
+          allowSplice: false,
+          pieceLabel: 'foundation skids',
+        },
       });
 
       if (foundationType === 'Wood Floor on Pier Blocks') {
@@ -911,6 +1081,12 @@ export default function App() {
           uom: 'EA',
           defaultPrice: DEFAULT_BASELINE_PRICES['found_piers_block'],
           explanation: `${skidCount} skids × (ceil(${length}/4) + 1) = ${pierBlocks} blocks`,
+          requirement: {
+            kind: 'count',
+            requiredUnits: pierBlocks,
+            defaultPackCount: 1,
+            unitLabel: 'concrete pier blocks',
+          },
         });
       }
 
@@ -924,6 +1100,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_rim_joists'],
         explanation: `2 outer rim bands running full ${length}' length`,
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: 2,
+          pieceLengthFt: length,
+          defaultLengthFt: length,
+          allowSplice: false,
+          pieceLabel: 'rim joists',
+        },
       });
 
       const floorJoistCount = Math.ceil((length * 12) / joistSpacing) + 1;
@@ -937,6 +1121,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_floor_joists'],
         explanation: `(${length}' × 12) / ${joistSpacing}" O.C. + 1 end joist = ${floorJoistCount} pcs`,
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: floorJoistCount,
+          pieceLengthFt: width,
+          defaultLengthFt: width,
+          allowSplice: false,
+          pieceLabel: 'floor joists',
+        },
       });
 
       subfloorSheetsCount = Math.ceil(((width * length) / 32) * (1 + waste));
@@ -950,6 +1142,14 @@ export default function App() {
         uom: 'SHT',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_subfloor_osb'],
         explanation: `Floor Area ${floorSqFt} sq ft / 32 sq ft per sheet + ${config.wasteFactor}% waste = ${subfloorSheetsCount} sheets`,
+        requirement: {
+          kind: 'area',
+          totalAreaSqFt: floorSqFt,
+          wasteRatio: waste,
+          defaultCoverageSqFt: 32,
+          minQuantity: 1,
+          areaLabel: 'floor deck',
+        },
       });
 
       const adhesiveTubes = Math.ceil(floorSqFt / 100);
@@ -963,6 +1163,14 @@ export default function App() {
         uom: 'TUB',
         defaultPrice: DEFAULT_BASELINE_PRICES['found_subfloor_glue'],
         explanation: `${floorSqFt} sq ft / 100 sq ft per tube = ${adhesiveTubes} tube(s)`,
+        requirement: {
+          kind: 'area',
+          totalAreaSqFt: floorSqFt,
+          wasteRatio: 0,
+          defaultCoverageSqFt: 100,
+          minQuantity: 1,
+          areaLabel: 'subfloor joist bonding',
+        },
       });
     }
 
@@ -979,6 +1187,13 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['frame_plates_long'],
       explanation: `ceil(${length}/12) × 6 plates for 2 opposing ${length}' walls = ${longPlateCount} pcs`,
+      requirement: {
+        kind: 'linear_run',
+        totalLinearFt: length * 6,
+        defaultLengthFt: longPlateStock,
+        minQuantity: 1,
+        runLabel: 'long wall plates (6 runs)',
+      },
     });
 
     const shortPlateStock = width <= 8 ? 8 : 10;
@@ -993,6 +1208,13 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['frame_plates_short'],
       explanation: `ceil(${width}/10) × 6 plates for 2 opposing ${width}' walls = ${shortPlateCount} pcs`,
+      requirement: {
+        kind: 'linear_run',
+        totalLinearFt: width * 6,
+        defaultLengthFt: shortPlateStock,
+        minQuantity: 1,
+        runLabel: 'short wall plates (6 runs)',
+      },
     });
 
     const perimeterStudsRaw = (perimeter * 12) / studSpacing;
@@ -1002,6 +1224,7 @@ export default function App() {
     const rawTotalStuds = perimeterStudsRaw + cornerAssemblyStuds + doorOpeningStuds + windowStuds;
     const finalStudsCount = Math.ceil(rawTotalStuds * (1 + waste));
     const studLengthDesc = wallHeight === 8 ? '92-5/8" Pre-Cut (for 8\' wall)' : '84" Pre-Cut (for 7\' wall)';
+    const studCutLengthFt = wallHeight === 8 ? 92.625 / 12 : 7;
 
     items.push({
       id: 'frame_studs',
@@ -1013,6 +1236,14 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['frame_studs'],
       explanation: `(${perimeterStudsRaw.toFixed(0)} perimeter + 8 corners + 4 door + ${windowStuds} windows) × (1 + ${config.wasteFactor}%) = ${finalStudsCount} studs`,
+      requirement: {
+        kind: 'piece_length',
+        pieceCount: finalStudsCount,
+        pieceLengthFt: studCutLengthFt,
+        defaultLengthFt: studCutLengthFt,
+        allowSplice: false,
+        pieceLabel: 'wall studs',
+      },
     });
 
     const headerCount = 2 + windowCount;
@@ -1026,6 +1257,14 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['frame_headers'],
       explanation: `2 for main door header span + 1 per window (${windowCount}) = ${headerCount} pcs`,
+      requirement: {
+        kind: 'piece_length',
+        pieceCount: headerCount,
+        pieceLengthFt: 8,
+        defaultLengthFt: 8,
+        allowSplice: false,
+        pieceLabel: "8' header blanks",
+      },
     });
 
     if (buildModel === 'Shop-Built (Delivered via Trailer)') {
@@ -1039,6 +1278,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['frame_transit_braces'],
         explanation: 'Mandatory 4 diagonal corner braces to prevent racking during highway transit',
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: 4,
+          pieceLengthFt: 12,
+          defaultLengthFt: 12,
+          allowSplice: false,
+          pieceLabel: 'diagonal transit braces',
+        },
       });
     }
 
@@ -1065,6 +1312,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['frame_rafters'],
         explanation: `${rafterPairs} rafter pairs spaced 24" O.C. × 2 slopes = ${rafterCount} rafters`,
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: rafterCount,
+          pieceLengthFt: rafterLengthFt,
+          defaultLengthFt: rafterStockLength,
+          allowSplice: false,
+          pieceLabel: 'roof rafters',
+        },
       });
 
       const ridgeLengthNeeded = length + 2 * overhangFt;
@@ -1079,6 +1334,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['frame_ridge_board'],
         explanation: `Ridge span = ${length}' shed length + (2 × ${overhangFt}' overhang) = ${ridgeLengthNeeded.toFixed(1)}'`,
+        requirement: {
+          kind: 'linear_run',
+          totalLinearFt: ridgeLengthNeeded,
+          defaultLengthFt: ridgeStock,
+          minQuantity: 1,
+          preferSinglePiece: true,
+          runLabel: 'center ridge span',
+        },
       });
 
       totalRoofArea = 2 * (rafterLengthFt * (length + 2 * overhangFt));
@@ -1099,6 +1362,14 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['frame_rafters'],
         explanation: `(${length}' × 12) / 24" O.C. + 1 = ${rafterCount} rafters`,
+        requirement: {
+          kind: 'piece_length',
+          pieceCount: rafterCount,
+          pieceLengthFt: rafterLengthFt,
+          defaultLengthFt: rafterStockLength,
+          allowSplice: false,
+          pieceLabel: 'lean-to rafters',
+        },
       });
 
       totalRoofArea = rafterLengthFt * (length + 2 * overhangFt);
@@ -1117,6 +1388,14 @@ export default function App() {
       uom: 'SHT',
       defaultPrice: DEFAULT_BASELINE_PRICES['sheath_roof_osb'],
       explanation: `Roof surface ${totalRoofArea.toFixed(0)} sq ft / 32 sq ft per sheet + ${config.wasteFactor}% waste = ${roofSheathingSheets} sheets`,
+      requirement: {
+        kind: 'area',
+        totalAreaSqFt: totalRoofArea,
+        wasteRatio: waste,
+        defaultCoverageSqFt: 32,
+        minQuantity: 1,
+        areaLabel: 'roof surface',
+      },
     });
 
     const totalWallArea = perimeter * wallHeight + gableEndTriangleArea;
@@ -1138,6 +1417,14 @@ export default function App() {
       uom: 'SHT',
       defaultPrice: DEFAULT_BASELINE_PRICES['siding_panels'],
       explanation: `Wall & gable area (${totalWallArea.toFixed(0)} sq ft) / 32 sq ft + ${config.wasteFactor}% waste = ${sidingSheets} sheets`,
+      requirement: {
+        kind: 'area',
+        totalAreaSqFt: totalWallArea,
+        wasteRatio: waste,
+        defaultCoverageSqFt: 32,
+        minQuantity: 1,
+        areaLabel: 'wall & gable surface',
+      },
     });
 
     const cornerTrimLength = wallHeight === 8 ? 10 : 8;
@@ -1151,9 +1438,18 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['trim_corners'],
       explanation: `4 exterior building corners (full ${wallHeight}' height + soffit coverage)`,
+      requirement: {
+        kind: 'piece_length',
+        pieceCount: 4,
+        pieceLengthFt: wallHeight,
+        defaultLengthFt: cornerTrimLength,
+        allowSplice: false,
+        pieceLabel: 'exterior corners',
+      },
     });
 
-    const fasciaBoardCount = Math.max(2, Math.ceil(((length + 2 * overhangFt) * 2) / 12));
+    const fasciaTotalRun = (length + 2 * overhangFt) * 2;
+    const fasciaBoardCount = Math.max(2, Math.ceil(fasciaTotalRun / 12));
     items.push({
       id: 'trim_fascia',
       category: 3,
@@ -1164,6 +1460,13 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['trim_fascia'],
       explanation: `Roof perimeter eave run / 12' standard board length = ${fasciaBoardCount} boards`,
+      requirement: {
+        kind: 'linear_run',
+        totalLinearFt: fasciaTotalRun,
+        defaultLengthFt: 12,
+        minQuantity: 2,
+        runLabel: 'eave fascia run',
+      },
     });
 
     let interiorSheets = 0;
@@ -1184,6 +1487,14 @@ export default function App() {
         uom: 'SHT',
         defaultPrice: DEFAULT_BASELINE_PRICES['interior_sheathing'],
         explanation: `Perimeter wall area (${interiorWallSqFt} sq ft) / 32 + waste = ${interiorSheets} sheets`,
+        requirement: {
+          kind: 'area',
+          totalAreaSqFt: interiorWallSqFt,
+          wasteRatio: waste,
+          defaultCoverageSqFt: 32,
+          minQuantity: 1,
+          areaLabel: 'interior wall surface',
+        },
       });
     }
 
@@ -1200,6 +1511,14 @@ export default function App() {
       uom: 'ROLL',
       defaultPrice: DEFAULT_BASELINE_PRICES['roof_underlayment'],
       explanation: `${squares.toFixed(2)} roofing squares / 10 squares per roll = ${underlaymentRolls} roll(s)`,
+      requirement: {
+        kind: 'area',
+        totalAreaSqFt: totalRoofArea,
+        wasteRatio: 0,
+        defaultCoverageSqFt: 1000,
+        minQuantity: 1,
+        areaLabel: 'roof deck',
+      },
     });
 
     const dripEdgeTotalRun =
@@ -1217,6 +1536,13 @@ export default function App() {
       uom: 'EA',
       defaultPrice: DEFAULT_BASELINE_PRICES['roof_drip_edge'],
       explanation: `Total roof perimeter ${dripEdgeTotalRun.toFixed(1)}' / 10' stick = ${dripEdgeCount} pcs`,
+      requirement: {
+        kind: 'linear_run',
+        totalLinearFt: dripEdgeTotalRun,
+        defaultLengthFt: 10,
+        minQuantity: 1,
+        runLabel: 'roof perimeter drip edge',
+      },
     });
 
     if (roofingMaterial === 'Corrugated Metal Panels') {
@@ -1232,6 +1558,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: 42.00,
         explanation: `${panelsPerSide} panels per slope × ${roofStyle === 'Gable' ? 2 : 1} = ${totalPanels} panels`,
+        requirement: {
+          kind: 'count',
+          requiredUnits: totalPanels,
+          defaultPackCount: 1,
+          unitLabel: 'metal roofing panels',
+        },
       });
     } else {
       const shingleBundles = Math.ceil(squares * 3) + 1;
@@ -1249,6 +1581,15 @@ export default function App() {
         uom: 'BDL',
         defaultPrice: roofingMaterial === 'Architectural Shingles' ? 38.50 : 31.00,
         explanation: `ceil(${squares.toFixed(2)} squares × 3) + 1 bundle for starters & ridge caps = ${shingleBundles} bundles`,
+        requirement: {
+          kind: 'area',
+          totalAreaSqFt: totalRoofArea,
+          wasteRatio: 0,
+          defaultCoverageSqFt: 100 / 3,
+          extraUnits: 1,
+          minQuantity: 1,
+          areaLabel: 'roof surface',
+        },
       });
     }
 
@@ -1263,6 +1604,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: 19.50,
         explanation: '1 louver unit installed on each opposing gable peak',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 2,
+          defaultPackCount: 1,
+          unitLabel: 'gable louver vents',
+        },
       });
     } else if (ventilation === 'Ridge Vent') {
       const ridgeVentSticks = Math.ceil(length / 4);
@@ -1276,6 +1623,13 @@ export default function App() {
         uom: 'EA',
         defaultPrice: 13.50,
         explanation: `${length}' ridge line / 4' vent section = ${ridgeVentSticks} pcs`,
+        requirement: {
+          kind: 'linear_run',
+          totalLinearFt: length,
+          defaultLengthFt: 4,
+          minQuantity: 1,
+          runLabel: 'ridge vent line',
+        },
       });
     }
 
@@ -1299,6 +1653,12 @@ export default function App() {
       uom: 'LBS',
       defaultPrice: DEFAULT_BASELINE_PRICES['fasteners_16d_framing'],
       explanation: `Est. ${totalFramingBoardFeet.toFixed(0)} framing board feet (~5 lbs per 100 BF) = ${framingNailsLbs} lbs`,
+      requirement: {
+        kind: 'weight',
+        requiredLbs: framingNailsLbs,
+        defaultWeightLbs: 1,
+        weightLabel: '16d framing nails',
+      },
     });
 
     const totalSheathingSheets = subfloorSheetsCount + roofSheathingSheets + sidingSheets + interiorSheets;
@@ -1313,6 +1673,12 @@ export default function App() {
       uom: 'LBS',
       defaultPrice: DEFAULT_BASELINE_PRICES['fasteners_8d_sheathing'],
       explanation: `${totalSheathingSheets} total sheathing & siding panels (~2 lbs per 3 sheets) = ${sheathingNailsLbs} lbs`,
+      requirement: {
+        kind: 'weight',
+        requiredLbs: sheathingNailsLbs,
+        defaultWeightLbs: 1,
+        weightLabel: '8d sheathing nails',
+      },
     });
 
     const roofingNailsLbs = Math.max(5, Math.ceil(squares * 2.5));
@@ -1326,6 +1692,12 @@ export default function App() {
       uom: 'LBS',
       defaultPrice: DEFAULT_BASELINE_PRICES['fasteners_roofing_nails'],
       explanation: `${squares.toFixed(2)} roofing squares × 2.5 lbs/sq = ${roofingNailsLbs} lbs`,
+      requirement: {
+        kind: 'weight',
+        requiredLbs: roofingNailsLbs,
+        defaultWeightLbs: 1,
+        weightLabel: 'roofing nails',
+      },
     });
 
     if (doorType === 'Single 36" Pre-Hung Door') {
@@ -1339,6 +1711,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['door_prehung_unit'],
         explanation: '1 complete pre-hung entry door package',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 1,
+          defaultPackCount: 1,
+          unitLabel: 'pre-hung door unit',
+        },
       });
       items.push({
         id: 'door_lock_latch',
@@ -1350,6 +1728,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['door_lock_latch'],
         explanation: '1 standard entry door lockset and security deadbolt',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 1,
+          defaultPackCount: 1,
+          unitLabel: 'door lockset combo',
+        },
       });
     } else {
       items.push({
@@ -1362,6 +1746,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['door_unit_or_hinges'],
         explanation: '3 heavy hinges per door leaf for 2 swinging doors = 6 hinges',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 6,
+          defaultPackCount: 1,
+          unitLabel: 'door hinges',
+        },
       });
       items.push({
         id: 'door_lock_latch',
@@ -1373,6 +1763,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['door_lock_latch'],
         explanation: '1 complete keyed latch system for active door leaf',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 1,
+          defaultPackCount: 1,
+          unitLabel: 'door latch kit',
+        },
       });
       items.push({
         id: 'door_cane_bolts',
@@ -1384,6 +1780,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['door_cane_bolts'],
         explanation: '2 cane bolts (1 top, 1 bottom) to secure stationary double door',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 2,
+          defaultPackCount: 1,
+          unitLabel: 'cane bolts',
+        },
       });
     }
 
@@ -1398,6 +1800,12 @@ export default function App() {
         uom: 'EA',
         defaultPrice: DEFAULT_BASELINE_PRICES['window_units'],
         explanation: `${windowCount} window units selected in configurator`,
+        requirement: {
+          kind: 'count',
+          requiredUnits: windowCount,
+          defaultPackCount: 1,
+          unitLabel: 'shed windows',
+        },
       });
     }
 
@@ -1413,6 +1821,14 @@ export default function App() {
         uom: 'GL',
         defaultPrice: DEFAULT_BASELINE_PRICES['primer_paint'],
         explanation: `Wall area (${totalWallArea.toFixed(0)} sq ft) / 350 sq ft coverage = ${paintGallons} gallons`,
+        requirement: {
+          kind: 'area',
+          totalAreaSqFt: totalWallArea,
+          wasteRatio: 0,
+          defaultCoverageSqFt: 350,
+          minQuantity: 2,
+          areaLabel: 'exterior wall paint coverage',
+        },
       });
 
       items.push({
@@ -1425,10 +1841,47 @@ export default function App() {
         uom: 'TUB',
         defaultPrice: DEFAULT_BASELINE_PRICES['exterior_caulk'],
         explanation: '4 tubes for all exterior corners, door perimeter, and window trim seams',
+        requirement: {
+          kind: 'count',
+          requiredUnits: 4,
+          defaultPackCount: 1,
+          unitLabel: 'caulk tubes',
+        },
       });
     }
 
     const standardItems: MaterialItem[] = items.map((item) => {
+      const sub = itemSubstitutions[item.id];
+      if (sub && item.requirement) {
+        const recalc = calculateSubstitutedQuantity(item.requirement, sub, item.quantity);
+        const searchQuery = [sub.name, sub.itemNumber].filter(Boolean).join(' ') || sub.name;
+        const lowesUrl =
+          sub.productUrl ||
+          (sub.itemNumber ? buildLowesSearchUrl(sub.itemNumber) : buildLowesSearchUrl(searchQuery));
+        return {
+          ...item,
+          name: sub.name,
+          spec: sub.spec,
+          quantity: recalc.quantity,
+          uom: sub.uom,
+          explanation: recalc.explanation,
+          lowesUrl,
+          lowesModel: sub.itemNumber || 'Substituted',
+          lowesTitle: sub.name,
+          lowesSearchQuery: searchQuery,
+          substitution: sub,
+          substitutionWarning: recalc.warning,
+          originalItem: {
+            name: item.name,
+            spec: item.spec,
+            quantity: item.quantity,
+            uom: item.uom,
+            defaultPrice: item.defaultPrice,
+            explanation: item.explanation,
+          },
+        };
+      }
+
       const lowes = resolveLowesProduct(item, config);
       return {
         ...item,
@@ -1463,7 +1916,7 @@ export default function App() {
     });
 
     return [...standardItems, ...customItems];
-  }, [config, additionalItems]);
+  }, [config, additionalItems, itemSubstitutions]);
 
   // Financial Calculations
   const financials = useMemo(() => {
@@ -1519,6 +1972,42 @@ export default function App() {
   const isDoubleDoorSelected =
     config.doorType === '60" Shop-Built Double Doors' || config.doorType === '72" Shop-Built Double Doors';
 
+  const activeSubstitutedCount = useMemo(
+    () => takeoffItems.filter((item) => Boolean(item.substitution)).length,
+    [takeoffItems],
+  );
+
+  const substitutingTarget = useMemo<{
+    targetItem: SubstitutionTargetItem;
+    existingSubstitution?: ItemSubstitution;
+    currentUnitPrice: number;
+    currentItemNumber?: string;
+  } | null>(() => {
+    if (!substitutingItemId) return null;
+    const found = takeoffItems.find((t) => t.id === substitutingItemId);
+    if (!found || !found.requirement) return null;
+
+    const base = found.originalItem;
+    const targetItem: SubstitutionTargetItem = {
+      id: found.id,
+      name: base ? base.name : found.name,
+      spec: base ? base.spec : found.spec,
+      quantity: base ? base.quantity : found.quantity,
+      uom: base ? base.uom : found.uom,
+      defaultPrice: base ? base.defaultPrice : found.defaultPrice,
+      explanation: base ? base.explanation : found.explanation,
+      requirement: found.requirement,
+      lowesUrl: found.lowesUrl,
+    };
+    const currentUnitPrice = unitPrices[found.id] !== undefined ? unitPrices[found.id] : targetItem.defaultPrice;
+    return {
+      targetItem,
+      existingSubstitution: found.substitution,
+      currentUnitPrice,
+      currentItemNumber: lowesItemNumbers[found.id],
+    };
+  }, [substitutingItemId, takeoffItems, unitPrices, lowesItemNumbers]);
+
   // --- LOWE'S AI PRICE CHECK HANDLERS ---
   const formatPriceSourceLabel = (source: PriceSourceTag | undefined): string => {
     switch (source) {
@@ -1543,6 +2032,7 @@ export default function App() {
     const payloadItems: LowesPriceLookupItemInput[] = batchItems.map((item) => {
       const itemNum = (lowesItemNumbers[item.id] || '').trim();
       const baseQuery = item.lowesSearchQuery || item.name;
+      const productUrl = item.substitution?.productUrl;
       return {
         id: item.id,
         name: item.name,
@@ -1550,6 +2040,7 @@ export default function App() {
         uom: item.uom,
         searchQuery: itemNum ? `Lowe's Item #${itemNum} ${baseQuery}` : baseQuery,
         ...(itemNum ? { itemNumber: itemNum } : {}),
+        ...(productUrl ? { productUrl } : {}),
         currentPrice: unitPrices[item.id] !== undefined ? unitPrices[item.id] : item.defaultPrice,
       };
     });
@@ -1834,11 +2325,14 @@ export default function App() {
         const totalText = price > 0 ? `$${lineTotal.toFixed(2)}` : '$__________';
         const itemNum = (lowesItemNumbers[item.id] || '').trim();
         const itemNumText = itemNum ? `#${escapeHtml(itemNum)}` : '________';
+        const subTagHtml = item.substitution
+          ? ' <span style="font-weight:bold;color:#004990;">[Substituted]</span>'
+          : '';
 
         return `
           <tr>
             <td style="border:1px solid #333;padding:4px 6px;">
-              <div style="font-weight:600;color:#000;">${escapeHtml(item.name)}</div>
+              <div style="font-weight:600;color:#000;">${escapeHtml(item.name)}${subTagHtml}</div>
               <div style="font-size:10px;color:#444;">${escapeHtml(item.spec)}</div>
             </td>
             <td style="border:1px solid #333;padding:4px 6px;text-align:center;font-family:monospace;">
@@ -2023,6 +2517,7 @@ export default function App() {
       'Item Description',
       'Trade Specification',
       'Lowes Item #',
+      'Substituted',
       'Quantity',
       'UOM',
       'Unit Price ($)',
@@ -2039,6 +2534,7 @@ export default function App() {
       const aiMeta = aiPriceMeta[item.id];
       const aiMatchesItemNum = !itemNum || aiMeta?.itemNumber?.trim().toLowerCase() === itemNum.toLowerCase();
       const lowesLink =
+        item.substitution?.productUrl ||
         (aiMatchesItemNum ? aiMeta?.productUrl : null) ||
         (itemNum ? buildLowesSearchUrl(itemNum) : item.lowesUrl) ||
         '';
@@ -2055,6 +2551,7 @@ export default function App() {
         `"${item.name.replace(/"/g, '""')}"`,
         `"${item.spec.replace(/"/g, '""')}"`,
         `"${itemNum.replace(/"/g, '""')}"`,
+        item.substitution ? '"Yes"' : '"No"',
         item.quantity,
         item.uom,
         price.toFixed(2),
@@ -3188,8 +3685,16 @@ export default function App() {
                   <div className="text-sm font-bold text-slate-900 mt-0.5">
                     {jobInfo.customerName} &mdash; Job: {jobInfo.projectId}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5">
-                    {takeoffItems.length} Trade Items &middot; {config.wasteFactor}% Lumber Cull Built In
+                  <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                    <span>
+                      {takeoffItems.length} Trade Items &middot; {config.wasteFactor}% Lumber Cull Built In
+                    </span>
+                    {activeSubstitutedCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-blue-50 text-[#004990] border border-blue-200 font-semibold text-[0.6875rem]">
+                        <ArrowLeftRight className="w-3 h-3" />
+                        {activeSubstitutedCount} Substituted
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -3496,7 +4001,14 @@ export default function App() {
                             return (
                               <tr key={item.id} className="border-b border-slate-300">
                                 <td className="p-1.5 border border-slate-400">
-                                  <div className="font-semibold">{item.name}</div>
+                                  <div className="font-semibold">
+                                    {item.name}
+                                    {item.substitution && (
+                                      <span className="ml-1.5 text-[0.625rem] font-bold text-[#004990]">
+                                        [Substituted]
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="text-[0.625rem] text-slate-600">{item.spec}</div>
                                 </td>
                                 <td className="p-1.5 border border-slate-400 text-center font-mono text-slate-800">
@@ -3745,11 +4257,13 @@ export default function App() {
                             const aiMatchesUserItemNumber =
                               !userItemNumber ||
                               aiMeta?.itemNumber?.trim().toLowerCase() === userItemNumber.toLowerCase();
+                            const explicitSubUrl = item.substitution?.productUrl;
                             const primaryLowesUrl =
+                              explicitSubUrl ||
                               (aiMatchesUserItemNumber ? aiMeta?.productUrl : null) ||
                               (userItemNumber ? buildLowesSearchUrl(userItemNumber) : item.lowesUrl);
                             const primaryLowesLabel =
-                              aiMatchesUserItemNumber && aiMeta?.productUrl
+                              explicitSubUrl || (aiMatchesUserItemNumber && aiMeta?.productUrl)
                                 ? "Lowe's Product Page"
                                 : userItemNumber
                                   ? `Lookup #${userItemNumber}`
@@ -3759,14 +4273,33 @@ export default function App() {
                               : item.lowesUrl;
 
                             return (
-                              <tr key={item.id} className="hover:bg-amber-50/40 transition-colors">
+                              <tr
+                                key={item.id}
+                                className={`transition-colors ${
+                                  item.substitution
+                                    ? 'bg-sky-50/40 hover:bg-sky-50/70'
+                                    : 'hover:bg-amber-50/40'
+                                }`}
+                              >
                                 <td className="py-2.5 px-3 sm:px-4 align-top">
-                                  <div className="font-semibold text-slate-900 leading-tight">
-                                    {item.name}
+                                  <div className="font-semibold text-slate-900 leading-tight flex flex-wrap items-center gap-1.5">
+                                    <span>{item.name}</span>
+                                    {item.substitution && (
+                                      <span className="no-print inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[0.5625rem] font-bold bg-[#004990] text-white uppercase tracking-wide">
+                                        <ArrowLeftRight className="w-2.5 h-2.5" />
+                                        Substituted
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="text-[0.6875rem] text-slate-500 mt-0.5 leading-tight">
                                     {item.spec}
                                   </div>
+                                  {item.originalItem && (
+                                    <div className="no-print text-[0.625rem] text-slate-500 mt-0.5">
+                                      Replaces: {item.originalItem.name} ({item.originalItem.quantity}{' '}
+                                      {item.originalItem.uom})
+                                    </div>
+                                  )}
                                   {userItemNumber && (
                                     <div className="hidden print:block text-[0.625rem] font-mono text-black mt-0.5">
                                       Lowe&apos;s Item #: #{userItemNumber}
@@ -3777,6 +4310,13 @@ export default function App() {
                                     <span>{item.explanation}</span>
                                   </div>
 
+                                  {item.substitutionWarning && (
+                                    <div className="no-print text-[0.625rem] text-amber-950 bg-amber-100/80 border border-amber-300 rounded px-2 py-1 mt-1 flex items-start gap-1.5">
+                                      <AlertTriangle className="w-3 h-3 text-[#7E1524] shrink-0 mt-0.5" />
+                                      <span>{item.substitutionWarning}</span>
+                                    </div>
+                                  )}
+
                                   {aiMeta && (
                                     <div className="no-print text-[0.625rem] text-blue-900/90 mt-1 bg-blue-50/70 border border-blue-200/70 rounded px-2 py-1">
                                       <span className="font-semibold">{aiMeta.matchedProduct}</span>
@@ -3784,7 +4324,7 @@ export default function App() {
                                     </div>
                                   )}
 
-                                  {/* Inline Lowe's Item #, Product Link & Single-Row AI Check */}
+                                  {/* Inline Lowe's Item #, Product Link, AI Check & Substitution Controls */}
                                   <div className="no-print mt-2 flex flex-wrap items-center gap-1.5">
                                     <label className="inline-flex items-center rounded border border-slate-300 bg-white hover:border-[#004990]/60 focus-within:border-[#004990] focus-within:ring-2 focus-within:ring-[#004990]/15 overflow-hidden">
                                       <span className="bg-blue-50 text-[#004990] font-bold text-[0.625rem] px-1.5 py-1 border-r border-blue-200 select-none">
@@ -3816,19 +4356,22 @@ export default function App() {
                                       </a>
                                     )}
 
-                                    {aiMatchesUserItemNumber && aiMeta?.productUrl && searchFallbackUrl && (
-                                      <a
-                                        href={searchFallbackUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-[0.625rem] font-medium text-[#004990] hover:underline"
-                                        title="Open Lowe's search results in new tab"
-                                      >
-                                        Search
-                                      </a>
-                                    )}
+                                    {(explicitSubUrl || (aiMatchesUserItemNumber && aiMeta?.productUrl)) &&
+                                      searchFallbackUrl &&
+                                      searchFallbackUrl !== primaryLowesUrl && (
+                                        <a
+                                          href={searchFallbackUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-[0.625rem] font-medium text-[#004990] hover:underline"
+                                          title="Open Lowe's search results in new tab"
+                                        >
+                                          Search
+                                        </a>
+                                      )}
 
                                     <button
+                                      type="button"
                                       onClick={() => handleCheckSingleItemPrice(item, Boolean(aiMeta))}
                                       disabled={isCheckingAllPrices || isRowChecking}
                                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[0.6875rem] font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-wait"
@@ -3842,7 +4385,41 @@ export default function App() {
                                       <span>{isRowChecking ? 'Checking...' : 'AI Check'}</span>
                                     </button>
 
-                                    {!userItemNumber && item.lowesModel && item.lowesModel !== 'Custom Item' && (
+                                    {item.category !== 6 && item.requirement && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => setSubstitutingItemId(item.id)}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[0.6875rem] font-semibold border transition-colors cursor-pointer ${
+                                            item.substitution
+                                              ? 'bg-amber-50 hover:bg-amber-100 text-[#7E1524] border-amber-300'
+                                              : 'bg-white hover:bg-amber-50 text-[#7E1524] border-slate-300 hover:border-amber-300'
+                                          }`}
+                                          title={
+                                            item.substitution
+                                              ? 'Edit substituted Lowe\'s product or length'
+                                              : 'Substitute with a different Lowe\'s product or length'
+                                          }
+                                        >
+                                          <ArrowLeftRight className="w-3 h-3" />
+                                          <span>{item.substitution ? 'Edit Sub' : 'Substitute'}</span>
+                                        </button>
+
+                                        {item.substitution && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleRevertSubstitution(item.id)}
+                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[0.6875rem] font-semibold bg-white hover:bg-red-50 text-red-700 border border-red-200 transition-colors cursor-pointer"
+                                            title="Revert to default CHYBA item and quantity"
+                                          >
+                                            <RotateCcw className="w-3 h-3" />
+                                            <span>Revert</span>
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+
+                                    {!userItemNumber && item.lowesModel && item.lowesModel !== 'Custom Item' && item.lowesModel !== 'Substituted' && (
                                       <span className="text-[0.625rem] text-slate-400 font-mono hidden md:inline">
                                         ({item.lowesModel})
                                       </span>
@@ -3851,7 +4428,17 @@ export default function App() {
                                 </td>
 
                                 <td className="py-2.5 px-2 text-center align-top font-mono font-bold text-slate-900 text-xs">
-                                  {item.quantity}
+                                  <div>{item.quantity}</div>
+                                  {item.originalItem && item.originalItem.quantity !== item.quantity && (
+                                    <div className="no-print text-[0.5625rem] font-normal text-slate-500">
+                                      was {item.originalItem.quantity}
+                                    </div>
+                                  )}
+                                  {item.substitution?.quantityMode === 'manual' && (
+                                    <div className="no-print text-[0.5625rem] font-semibold text-amber-700">
+                                      Manual
+                                    </div>
+                                  )}
                                 </td>
 
                                 <td className="py-2.5 px-2 text-center align-top font-mono text-slate-600 text-xs">
@@ -4170,7 +4757,14 @@ export default function App() {
                           return (
                             <tr key={item.id} className="border-b border-slate-300">
                               <td className="p-1.5 border border-slate-400">
-                                <div className="font-semibold">{item.name}</div>
+                                <div className="font-semibold">
+                                  {item.name}
+                                  {item.substitution && (
+                                    <span className="ml-1.5 text-[0.625rem] font-bold text-[#004990]">
+                                      [Substituted]
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-[0.625rem] text-slate-600">{item.spec}</div>
                               </td>
                               <td className="p-1.5 border border-slate-400 text-center font-mono text-slate-800">
@@ -4639,6 +5233,25 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* SUBSTITUTE LOWE'S ITEM MODAL (Screen Only) */}
+      {/* ======================================================== */}
+      {substitutingTarget && (
+        <SubstituteItemModal
+          targetItem={substitutingTarget.targetItem}
+          existingSubstitution={substitutingTarget.existingSubstitution}
+          currentUnitPrice={substitutingTarget.currentUnitPrice}
+          currentItemNumber={substitutingTarget.currentItemNumber}
+          onApply={handleApplySubstitution}
+          onRevert={
+            substitutingTarget.existingSubstitution
+              ? () => handleRevertSubstitution(substitutingTarget.targetItem.id)
+              : undefined
+          }
+          onClose={() => setSubstitutingItemId(null)}
+        />
       )}
 
       {/* FOOTER */}

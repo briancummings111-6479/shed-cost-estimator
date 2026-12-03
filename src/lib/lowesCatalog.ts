@@ -1,3 +1,5 @@
+import type { MaterialUom } from './bidStorage';
+
 export interface LowesStoreInfo {
   storeNumber: string;
   name: string;
@@ -48,7 +50,42 @@ export interface LowesPriceLookupItemInput {
   uom: string;
   searchQuery: string;
   itemNumber?: string;
+  productUrl?: string;
   currentPrice?: number;
+}
+
+export interface LowesProductLookupRequest {
+  url?: string;
+  query?: string;
+  itemNumber?: string;
+  targetItemName?: string;
+  targetUom?: MaterialUom;
+}
+
+export interface LowesProductLookupData {
+  title: string;
+  spec: string;
+  itemNumber: string | null;
+  productUrl: string | null;
+  unitPrice: number | null;
+  priceBasis: LowesPriceBasis;
+  uom: MaterialUom;
+  lengthFt: number | null;
+  coverageSqFt: number | null;
+  weightLbs: number | null;
+  packCount: number | null;
+  notes: string;
+}
+
+export interface LowesProductLookupResponse {
+  store: LowesStoreInfo;
+  modelUsed: string;
+  grounded: boolean;
+  cached: boolean;
+  checkedAt: string;
+  product: LowesProductLookupData;
+  sources: LowesPriceSource[];
+  disclaimer: string;
 }
 
 export interface LowesPriceSource {

@@ -1,3 +1,7 @@
+import type { ItemSubstitution } from './itemSubstitutions';
+
+export type { ItemSubstitution };
+
 export type ShedWidth = 8 | 10 | 12;
 export type ShedLength = 8 | 10 | 12 | 14 | 16 | 20;
 export type WallHeight = 7 | 8;
@@ -80,6 +84,7 @@ export interface SavedBidPayload {
   unitPrices: Record<string, number>;
   priceSources: Record<string, PriceSourceTag>;
   lowesItemNumbers?: Record<string, string>;
+  itemSubstitutions?: Record<string, ItemSubstitution>;
   additionalItems: AdditionalSupplierItem[];
   additionalItemsNotes: string;
 }
@@ -288,6 +293,59 @@ function normalizeLowesItemNumbers(raw: unknown): Record<string, string> {
 
 const ALLOWED_UOMS: readonly MaterialUom[] = ['EA', 'SHT', 'BDL', 'ROLL', 'LBS', 'TUB', 'GL'];
 
+function asOptionalPositiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+export function normalizeItemSubstitutions(raw: unknown): Record<string, ItemSubstitution> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ItemSubstitution> = {};
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const r = entry as Record<string, unknown>;
+    const name = typeof r.name === 'string' ? r.name.trim() : '';
+    if (!name) continue;
+    const targetItemId =
+      typeof r.targetItemId === 'string' && r.targetItemId.trim() ? r.targetItemId.trim() : key;
+    if (!targetItemId) continue;
+
+    const rawUrl = typeof r.productUrl === 'string' ? r.productUrl.trim() : '';
+    const productUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined;
+    const rawItemNumber = typeof r.itemNumber === 'string' ? r.itemNumber.trim().slice(0, 64) : '';
+    const itemNumber = rawItemNumber || undefined;
+
+    const lengthFt = asOptionalPositiveNumber(r.lengthFt);
+    const coverageSqFt = asOptionalPositiveNumber(r.coverageSqFt);
+    const weightLbs = asOptionalPositiveNumber(r.weightLbs);
+    const rawPack = asOptionalPositiveNumber(r.packCount);
+    const packCount = rawPack !== undefined ? Math.max(1, Math.round(rawPack)) : undefined;
+    const quantityMode: 'auto' | 'manual' = r.quantityMode === 'manual' ? 'manual' : 'auto';
+    const manualQuantity =
+      typeof r.manualQuantity === 'number' && Number.isFinite(r.manualQuantity) && r.manualQuantity >= 0
+        ? Math.round(r.manualQuantity)
+        : undefined;
+    const substitutedAt =
+      typeof r.substitutedAt === 'string' && r.substitutedAt.trim() ? r.substitutedAt.trim() : undefined;
+
+    result[targetItemId] = {
+      targetItemId,
+      name,
+      spec: asString(r.spec, '').trim(),
+      uom: normalizeOneOf(r.uom, ALLOWED_UOMS, 'EA'),
+      quantityMode,
+      ...(productUrl ? { productUrl } : {}),
+      ...(itemNumber ? { itemNumber } : {}),
+      ...(lengthFt !== undefined ? { lengthFt } : {}),
+      ...(coverageSqFt !== undefined ? { coverageSqFt } : {}),
+      ...(weightLbs !== undefined ? { weightLbs } : {}),
+      ...(packCount !== undefined ? { packCount } : {}),
+      ...(manualQuantity !== undefined ? { manualQuantity } : {}),
+      ...(substitutedAt ? { substitutedAt } : {}),
+    };
+  }
+  return result;
+}
+
 function normalizeAdditionalItems(raw: unknown): AdditionalSupplierItem[] {
   if (!Array.isArray(raw)) return [];
   const items: AdditionalSupplierItem[] = [];
@@ -330,6 +388,7 @@ function normalizeBidPayload(raw: unknown): SavedBidPayload | null {
     unitPrices,
     priceSources: normalizePriceSources(r.priceSources),
     lowesItemNumbers: normalizeLowesItemNumbers(r.lowesItemNumbers),
+    itemSubstitutions: normalizeItemSubstitutions(r.itemSubstitutions),
     additionalItems: normalizeAdditionalItems(r.additionalItems),
     additionalItemsNotes: asString(r.additionalItemsNotes, ''),
   };
