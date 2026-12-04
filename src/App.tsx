@@ -51,6 +51,9 @@ import BlueprintSchematicPanel from './components/BlueprintSchematicPanel';
 import SubstituteItemModal, { type SubstitutionTargetItem } from './components/SubstituteItemModal';
 import {
   calculateSubstitutedQuantity,
+  isLowesProSupplyUrl,
+  normalizeLowesUrl,
+  parseLowesProductUrl,
   type ItemSubstitution,
   type TakeoffRequirement,
 } from './lib/itemSubstitutions';
@@ -123,6 +126,8 @@ interface MaterialItem {
   lowesModel?: string;
   lowesTitle?: string;
   lowesSearchQuery?: string;
+  directProductUrl?: string;
+  lowesKeywordQuery?: string;
   requirement?: TakeoffRequirement;
   substitution?: ItemSubstitution;
   originalItem?: {
@@ -666,6 +671,14 @@ export default function App() {
         }
         return next;
       });
+      if (cleanSku.trim() === '') {
+        setAiPriceMeta((prev) => {
+          if (!prev[id]) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
     }
   };
 
@@ -771,6 +784,14 @@ export default function App() {
         ? prev.map((item) => (item.id === id ? { ...item, sku: clean } : item))
         : prev,
     );
+    if (clean.trim() === '') {
+      setAiPriceMeta((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
   };
 
   const handleApplySubstitution = (
@@ -1870,6 +1891,8 @@ export default function App() {
           lowesModel: sub.itemNumber || 'Substituted',
           lowesTitle: sub.name,
           lowesSearchQuery: searchQuery,
+          directProductUrl: sub.productUrl,
+          lowesKeywordQuery: sub.name,
           substitution: sub,
           substitutionWarning: recalc.warning,
           originalItem: {
@@ -1890,6 +1913,7 @@ export default function App() {
         lowesModel: lowes.sku,
         lowesTitle: lowes.title,
         lowesSearchQuery: lowes.searchQuery,
+        lowesKeywordQuery: lowes.searchQuery,
       };
     });
 
@@ -1897,8 +1921,15 @@ export default function App() {
       const trimmedName = custom.name.trim() || 'Additional Supplier Item';
       const trimmedSku = custom.sku.trim();
       const trimmedDesc = custom.description.trim();
-      const searchQuery = [custom.name.trim(), trimmedSku].filter(Boolean).join(' ') || 'building materials';
-      const url = custom.customUrl?.trim() || buildLowesSearchUrl(searchQuery);
+      const keywordQuery = custom.name.trim() || 'building materials';
+      const trimmedCustomUrl = custom.customUrl?.trim() || '';
+      const directCustomUrl =
+        trimmedCustomUrl &&
+        !isLowesProSupplyUrl(trimmedCustomUrl) &&
+        /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(trimmedCustomUrl)
+          ? normalizeLowesUrl(trimmedCustomUrl) || trimmedCustomUrl
+          : undefined;
+      const url = directCustomUrl || buildLowesSearchUrl(keywordQuery);
       return {
         id: custom.id,
         category: 6,
@@ -1912,7 +1943,9 @@ export default function App() {
         lowesUrl: url,
         lowesModel: trimmedSku || 'Custom Item',
         lowesTitle: trimmedName,
-        lowesSearchQuery: searchQuery,
+        lowesSearchQuery: keywordQuery,
+        directProductUrl: directCustomUrl,
+        lowesKeywordQuery: keywordQuery,
       };
     });
 
@@ -2032,8 +2065,10 @@ export default function App() {
   ): Promise<LowesPricingApiResponse> => {
     const payloadItems: LowesPriceLookupItemInput[] = batchItems.map((item) => {
       const itemNum = (lowesItemNumbers[item.id] || '').trim();
-      const baseQuery = item.lowesSearchQuery || item.name;
-      const productUrl = item.substitution?.productUrl;
+      const baseQuery = item.lowesKeywordQuery || item.name;
+      const productUrl =
+        item.substitution?.productUrl ||
+        (item.directProductUrl ? normalizeLowesUrl(item.directProductUrl) || undefined : undefined);
       return {
         id: item.id,
         name: item.name,
@@ -2124,7 +2159,7 @@ export default function App() {
       let changed = false;
       results.forEach((r) => {
         const cleanNum = r.itemNumber?.trim().slice(0, 64);
-        if (cleanNum && !next[r.id]?.trim()) {
+        if (cleanNum && r.itemNumberVerified === true && Boolean(r.productUrl) && !next[r.id]?.trim()) {
           next[r.id] = cleanNum;
           changed = true;
         }
@@ -2141,7 +2176,10 @@ export default function App() {
         if (!res) return item;
         const nextPrice = res.unitPrice !== null ? res.unitPrice : item.unitPrice;
         const nextUrl = res.productUrl || item.customUrl;
-        const nextSku = !item.sku.trim() && res.itemNumber ? res.itemNumber.trim().slice(0, 64) : item.sku;
+        const nextSku =
+          !item.sku.trim() && res.itemNumber && res.itemNumberVerified === true && Boolean(res.productUrl)
+            ? res.itemNumber.trim().slice(0, 64)
+            : item.sku;
         if (nextPrice !== item.unitPrice || nextUrl !== item.customUrl || nextSku !== item.sku) {
           changed = true;
           return {
@@ -2535,7 +2573,7 @@ export default function App() {
       const aiMeta = aiPriceMeta[item.id];
       const aiMatchesItemNum = !itemNum || aiMeta?.itemNumber?.trim().toLowerCase() === itemNum.toLowerCase();
       const lowesLink =
-        item.substitution?.productUrl ||
+        item.directProductUrl ||
         (aiMatchesItemNum ? aiMeta?.productUrl : null) ||
         (itemNum ? buildLowesSearchUrl(itemNum) : item.lowesUrl) ||
         '';
@@ -3367,9 +3405,16 @@ export default function App() {
                 ) : (
                   <div className="space-y-2.5">
                     {additionalItems.map((custom, idx) => {
-                      const lookupQuery =
-                        [custom.name.trim(), custom.sku.trim()].filter(Boolean).join(' ') || 'building materials';
-                      const storeLookupHref = custom.customUrl?.trim() || buildLowesSearchUrl(lookupQuery);
+                      const lookupQuery = custom.name.trim() || custom.sku.trim() || 'building materials';
+                      const trimmedCustomUrl = custom.customUrl?.trim() || '';
+                      const isProSupplyCustomUrl = isLowesProSupplyUrl(trimmedCustomUrl);
+                      const validCustomUrl =
+                        trimmedCustomUrl &&
+                        !isProSupplyCustomUrl &&
+                        /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(trimmedCustomUrl)
+                          ? normalizeLowesUrl(trimmedCustomUrl) || trimmedCustomUrl
+                          : undefined;
+                      const storeLookupHref = validCustomUrl || buildLowesSearchUrl(lookupQuery);
                       const matchingTakeoffItem = takeoffItems.find((t) => t.id === custom.id);
                       const isRowChecking = Boolean(checkingItemIds[custom.id]);
                       const effectivePrice =
@@ -3511,6 +3556,49 @@ export default function App() {
                               className="w-full px-2.5 py-1 border border-slate-300 rounded bg-white text-[0.6875rem] focus:border-[#7E1524] focus:outline-none"
                             />
                           </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <label className="flex-1 inline-flex items-center rounded border border-slate-300 bg-white focus-within:border-[#004990] overflow-hidden">
+                              <span className="bg-blue-50 text-[#004990] font-semibold text-[0.625rem] px-1.5 py-1 border-r border-blue-200 select-none inline-flex items-center gap-1 shrink-0">
+                                <Link2 className="w-3 h-3" />
+                                <span>URL</span>
+                              </span>
+                              <input
+                                type="url"
+                                value={custom.customUrl ?? ''}
+                                onChange={(e) => {
+                                  const rawUrl = e.target.value;
+                                  const parsed = parseLowesProductUrl(rawUrl);
+                                  const patch: Partial<AdditionalSupplierItem> = {
+                                    customUrl: rawUrl.trim() ? rawUrl : undefined,
+                                  };
+                                  if (!custom.name.trim() && parsed?.title) {
+                                    patch.name = parsed.title;
+                                  }
+                                  handleUpdateAdditionalItem(custom.id, patch);
+                                }}
+                                placeholder="Optional: paste direct https://www.lowes.com/pd/... link"
+                                aria-label={`Lowe's Product URL for custom item ${idx + 1}`}
+                                className="flex-1 px-2 py-1 bg-white text-[0.6875rem] text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                              />
+                              {custom.customUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleUpdateAdditionalItem(custom.id, { customUrl: undefined })}
+                                  className="px-1.5 py-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                                  title="Clear Lowe's Product URL"
+                                  aria-label={`Clear Product URL for custom item ${idx + 1}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </label>
+                          </div>
+                          {isProSupplyCustomUrl && (
+                            <div className="text-[0.625rem] text-red-700 font-medium">
+                              lowesprosupply.com is a separate B2B catalog — please use a www.lowes.com product link.
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -4115,20 +4203,19 @@ export default function App() {
                             const aiMatchesUserItemNumber =
                               !userItemNumber ||
                               aiMeta?.itemNumber?.trim().toLowerCase() === userItemNumber.toLowerCase();
-                            const explicitSubUrl = item.substitution?.productUrl;
+                            const directUrl = item.directProductUrl;
+                            const verifiedAiUrl = aiMatchesUserItemNumber ? aiMeta?.productUrl : null;
                             const primaryLowesUrl =
-                              explicitSubUrl ||
-                              (aiMatchesUserItemNumber ? aiMeta?.productUrl : null) ||
+                              directUrl ||
+                              verifiedAiUrl ||
                               (userItemNumber ? buildLowesSearchUrl(userItemNumber) : item.lowesUrl);
                             const primaryLowesLabel =
-                              explicitSubUrl || (aiMatchesUserItemNumber && aiMeta?.productUrl)
+                              directUrl || verifiedAiUrl
                                 ? "Lowe's Product Page"
                                 : userItemNumber
                                   ? `Lookup #${userItemNumber}`
                                   : 'Check on Lowes.com';
-                            const searchFallbackUrl = userItemNumber
-                              ? buildLowesSearchUrl(userItemNumber)
-                              : item.lowesUrl;
+                            const keywordSearchUrl = buildLowesSearchUrl(item.lowesKeywordQuery || item.name);
 
                             return (
                               <tr
@@ -4196,6 +4283,20 @@ export default function App() {
                                         aria-label={`Lowe's Item Number for ${item.name}`}
                                         className="w-24 px-1.5 py-0.5 font-mono text-[0.6875rem] text-slate-900 placeholder:text-slate-400 focus:outline-none bg-white"
                                       />
+                                      {userItemNumber && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.preventDefault();
+                                            handleLowesItemNumberChange(item.id, '');
+                                          }}
+                                          className="px-1 py-0.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                                          title="Clear Lowe's Item #"
+                                          aria-label={`Clear Lowe's Item Number for ${item.name}`}
+                                        >
+                                          <X className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     </label>
 
                                     {primaryLowesUrl && (
@@ -4214,19 +4315,17 @@ export default function App() {
                                       </a>
                                     )}
 
-                                    {(explicitSubUrl || (aiMatchesUserItemNumber && aiMeta?.productUrl)) &&
-                                      searchFallbackUrl &&
-                                      searchFallbackUrl !== primaryLowesUrl && (
-                                        <a
-                                          href={searchFallbackUrl}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-[0.625rem] font-medium text-[#004990] hover:underline"
-                                          title="Open Lowe's search results in new tab"
-                                        >
-                                          Search
-                                        </a>
-                                      )}
+                                    {keywordSearchUrl !== primaryLowesUrl && (
+                                      <a
+                                        href={keywordSearchUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-[0.625rem] font-medium text-[#004990] hover:underline"
+                                        title="Search Lowes.com by item description"
+                                      >
+                                        Search
+                                      </a>
+                                    )}
 
                                     <button
                                       type="button"

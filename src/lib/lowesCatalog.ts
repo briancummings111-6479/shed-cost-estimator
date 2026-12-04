@@ -66,6 +66,7 @@ export interface LowesProductLookupData {
   title: string;
   spec: string;
   itemNumber: string | null;
+  itemNumberVerified?: boolean;
   productUrl: string | null;
   unitPrice: number | null;
   priceBasis: LowesPriceBasis;
@@ -98,6 +99,7 @@ export interface LowesPriceResult {
   unitPrice: number | null;
   matchedProduct: string;
   itemNumber: string | null;
+  itemNumberVerified?: boolean;
   productUrl: string | null;
   priceBasis: LowesPriceBasis;
   notes: string;

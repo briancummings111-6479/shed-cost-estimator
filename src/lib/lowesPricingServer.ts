@@ -12,7 +12,12 @@ import {
   type LowesProductLookupResponse,
 } from './lowesCatalog.js';
 import type { MaterialUom } from './bidStorage.js';
-import { normalizeLowesUrl, parseLowesProductUrl } from './itemSubstitutions.js';
+import {
+  isLowesProductPageUrl,
+  isLowesProSupplyUrl,
+  normalizeLowesUrl,
+  parseLowesProductUrl,
+} from './itemSubstitutions.js';
 
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_ITEMS_PER_BATCH = 12;
@@ -120,6 +125,95 @@ function sanitizeLowesUrl(rawUrl: unknown): string | null {
   return normalizeLowesUrl(rawUrl);
 }
 
+export function sanitizeAiLowesItemNumber(raw: unknown): string | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const cleaned = raw.trim().replace(/^(?:item\s*)?#?\s*/i, '').trim();
+  return /^\d{4,12}$/.test(cleaned) ? cleaned : null;
+}
+
+export async function resolveGroundedLowesProductUrl(
+  rawUrl: unknown,
+): Promise<{ url: string | null; rejectedNonLowes: boolean; rejectedProSupply?: boolean }> {
+  if (typeof rawUrl !== 'string') {
+    return { url: null, rejectedNonLowes: false };
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { url: null, rejectedNonLowes: false };
+  }
+
+  let parsedRedirect: URL | null = null;
+  try {
+    const candidate = new URL(trimmed);
+    if (
+      candidate.protocol === 'https:' &&
+      candidate.hostname.toLowerCase() === 'vertexaisearch.cloud.google.com' &&
+      candidate.pathname.startsWith('/grounding-api-redirect/')
+    ) {
+      parsedRedirect = candidate;
+    }
+  } catch {
+    return { url: null, rejectedNonLowes: false };
+  }
+
+  if (parsedRedirect) {
+    try {
+      let resp = await fetch(trimmed, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(4000),
+      });
+      if (resp.status === 405 || resp.status === 501) {
+        resp.body?.cancel().catch(() => {});
+        resp = await fetch(trimmed, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(4000),
+        });
+      }
+      resp.body?.cancel().catch(() => {});
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const location = resp.headers.get('location');
+        if (!location) {
+          return { url: null, rejectedNonLowes: false };
+        }
+        const resolvedTarget = new URL(location, parsedRedirect.origin).toString();
+        const normalized = normalizeLowesUrl(resolvedTarget);
+        if (!normalized) {
+          return {
+            url: null,
+            rejectedNonLowes: true,
+            ...(isLowesProSupplyUrl(resolvedTarget) ? { rejectedProSupply: true } : {}),
+          };
+        }
+        return {
+          url: isLowesProductPageUrl(normalized) ? normalized : null,
+          rejectedNonLowes: false,
+        };
+      }
+      return { url: null, rejectedNonLowes: false };
+    } catch {
+      return { url: null, rejectedNonLowes: false };
+    }
+  }
+
+  const normalized = normalizeLowesUrl(trimmed);
+  if (!normalized) {
+    return {
+      url: null,
+      rejectedNonLowes: true,
+      ...(isLowesProSupplyUrl(trimmed) ? { rejectedProSupply: true } : {}),
+    };
+  }
+  return {
+    url: isLowesProductPageUrl(normalized) ? normalized : null,
+    rejectedNonLowes: false,
+  };
+}
+
 function sanitizePositiveNumber(rawVal: unknown, decimals = 5, maxVal = 100000): number | null {
   if (typeof rawVal !== 'number' || !Number.isFinite(rawVal)) {
     return null;
@@ -175,11 +269,14 @@ function extractUniqueSources(steps: unknown): LowesPriceSource[] {
 
         const url = annRecord.url.trim();
         if (!url || seen.has(url)) continue;
-        seen.add(url);
         const title =
           typeof annRecord.title === 'string' && annRecord.title.trim()
             ? annRecord.title.trim()
-            : 'lowes.com';
+            : 'www.lowes.com';
+        if (isLowesProSupplyUrl(url) || /lowesprosupply|lowe'?s\s+pro\s+supply/i.test(title)) {
+          continue;
+        }
+        seen.add(url);
         sources.push({ title, url });
       }
     }
@@ -230,33 +327,36 @@ function buildLookupPrompt(items: LowesPriceLookupItemInput[]): string {
   }));
 
   return [
-    `Look up current Lowe's (lowes.com) retail unit prices for Lowe's Store #${LOWES_REDDING_STORE.storeNumber} (${LOWES_REDDING_STORE.address}).`,
-    'For every item below, search lowes.com and return one entry matching its exact id:',
+    `Look up current US retail unit prices ONLY on www.lowes.com (never lowesprosupply.com) for Lowe's Store #${LOWES_REDDING_STORE.storeNumber} (${LOWES_REDDING_STORE.address}).`,
+    'For every item below, search site:www.lowes.com and return one entry matching its exact id:',
     JSON.stringify(serialized, null, 2),
   ].join('\n\n');
 }
 
-const PRICING_SYSTEM_INSTRUCTION = `You are a construction lumberyard estimator checking current retail material prices at Lowe's (lowes.com) for Store #${LOWES_REDDING_STORE.storeNumber} in Redding, CA (${LOWES_REDDING_STORE.zipCode}).
+const PRICING_SYSTEM_INSTRUCTION = `You are a construction lumberyard estimator shopping ONLY on US retail www.lowes.com for Store #${LOWES_REDDING_STORE.storeNumber} in Redding, CA (${LOWES_REDDING_STORE.zipCode}).
 Rules:
-1. Use Google Search concisely (at most 1-2 queries per item — do not loop trying to unlock interactive store widgets) to match the Lowe's product (matchedProduct, itemNumber, productUrl) and check for Redding Store #1926 or lowes.com online pricing. When an item includes a user-supplied productUrl or itemNumber, prioritize searching lowes.com for that exact Lowe's product URL, product ID, or Item # first to verify product title, URL, and current price.
-2. Match the item's requested unit of measure (uom): EA (single board/piece/unit), SHT (single 4x8 sheet), BDL (single shingle bundle), ROLL, TUB, GL (1-gallon can).
-3. If an item has uom="LBS" (bulk nails), find the box/pail weight and price, divide price by weight to return the per-pound unitPrice, and explain the box weight and box price in notes.
-4. Set priceBasis="store_redding_1926" when Redding CA / Store #1926 pricing is directly observed; set priceBasis="lowes_online_estimate" when a grounded lowes.com online or shopping-feed price is observed.
-5. When lowes.com gates commodity lumber/sheet prices behind its "Find My Store" picker, search current US / Northern California retail lumber or hardware pricing for the exact same size/grade, return that grounded price with priceBasis="regional_retail_estimate", note that lowes.com gated store pricing, and cite the benchmark source in notes.
-6. Never invent or guess a lowes.com URL. Only populate productUrl with a full https://www.lowes.com/... URL that appeared in your search results; otherwise set productUrl to null.
-7. Only set unitPrice to null and priceBasis to "not_found" if no grounded retail price is available at all.`;
+1. Shop ONLY on www.lowes.com. Use Google Search concisely (at most 1-2 queries per item, using site:www.lowes.com — do not loop trying to unlock interactive store widgets) to match an active US retail www.lowes.com product page (/pd/... or /configure/...) and check for Redding Store #1926 or www.lowes.com online pricing. When an item includes a user-supplied productUrl or itemNumber, prioritize searching www.lowes.com for that exact product URL, product ID, or Item # first.
+2. STRICTLY FORBIDDEN: NEVER search, quote, cite, or pull itemNumber, price, or productUrl from lowesprosupply.com (Lowe's Pro Supply B2B), lowes.ca, Home Depot, Menards, or third-party catalog/blog sites. lowesprosupply.com is a separate B2B supply catalog and is a mistake to shop on — ignore all lowesprosupply.com results completely.
+3. itemNumber MUST be the numeric retail www.lowes.com Item # (digits only, NOT the manufacturer Model #). Set itemNumber to null unless you directly observed that exact Item # on a retail www.lowes.com product listing.
+4. Match the item's requested unit of measure (uom): EA (single board/piece/unit), SHT (single 4x8 sheet), BDL (single shingle bundle), ROLL, TUB, GL (1-gallon can).
+5. If an item has uom="LBS" (bulk nails), find the box/pail weight and price, divide price by weight to return the per-pound unitPrice, and explain the box weight and box price in notes.
+6. Set priceBasis="store_redding_1926" when Redding CA / Store #1926 pricing is directly observed; set priceBasis="lowes_online_estimate" when a grounded www.lowes.com online or shopping-feed price is observed.
+7. When www.lowes.com gates commodity lumber/sheet prices behind its "Find My Store" picker, search current US / Northern California retail lumber or hardware pricing for the exact same size/grade, return that grounded price with priceBasis="regional_retail_estimate", note that www.lowes.com gated store pricing, and cite the benchmark source in notes (keep itemNumber/productUrl strictly tied to retail www.lowes.com or null).
+8. Never invent or guess a URL. Populate productUrl with the exact https://www.lowes.com/... product URL (/pd/... or /configure/...) OR the exact https://vertexaisearch.cloud.google.com/grounding-api-redirect/... URL from your Google Search results for that retail www.lowes.com product page (the server resolves grounding redirects); otherwise set productUrl to null.
+9. Only set unitPrice to null and priceBasis to "not_found" if no grounded retail price is available at all.`;
 
-const PRODUCT_LOOKUP_SYSTEM_INSTRUCTION = `You are a construction lumberyard estimator verifying a single Lowe's (lowes.com) product for Store #${LOWES_REDDING_STORE.storeNumber} in Redding, CA (${LOWES_REDDING_STORE.zipCode}).
+const PRODUCT_LOOKUP_SYSTEM_INSTRUCTION = `You are a construction lumberyard estimator shopping ONLY on US retail www.lowes.com for Store #${LOWES_REDDING_STORE.storeNumber} in Redding, CA (${LOWES_REDDING_STORE.zipCode}).
 Rules:
-1. Use Google Search concisely (at most 1-3 queries) to find the exact Lowe's product matching the supplied URL, product ID, Item #, or search query.
-2. Return the exact product title, concise trade spec (dimensions, material, finish/grade), Lowe's Item # (itemNumber), canonical https://www.lowes.com/... productUrl, current unit price (unitPrice) for a single purchasing unit (uom), and priceBasis ("store_redding_1926", "lowes_online_estimate", "regional_retail_estimate", or "not_found").
-3. Extract physical dimensions from the product listing when applicable:
+1. Shop ONLY on www.lowes.com. Use Google Search concisely (at most 1-3 queries, using site:www.lowes.com) to find the exact active US retail www.lowes.com product page (/pd/... or /configure/...) matching the supplied URL, product ID, Item #, or search query.
+2. STRICTLY FORBIDDEN: NEVER search, quote, cite, or pull itemNumber, price, or productUrl from lowesprosupply.com (Lowe's Pro Supply B2B), lowes.ca, Home Depot, Menards, or third-party catalog/blog sites. lowesprosupply.com is a separate B2B supply catalog and is a mistake to shop on — ignore all lowesprosupply.com results completely.
+3. Return the exact product title, concise trade spec (dimensions, material, finish/grade), numeric retail www.lowes.com Item # (digits only, NOT the manufacturer Model #; null if not confirmed on a retail www.lowes.com listing), verified productUrl, current unit price (unitPrice) for a single purchasing unit (uom), and priceBasis ("store_redding_1926", "lowes_online_estimate", "regional_retail_estimate", or "not_found").
+4. Extract physical dimensions from the product listing when applicable:
    - lengthFt: board/trim/roll length in FEET as a decimal (e.g. 192 inches = 16, 120 inches = 10, 92-5/8 inches = 7.71875). Null if not a linear/length item.
    - coverageSqFt: sheet/bundle/roll/paint coverage in SQUARE FEET (e.g. 4x8 sheet = 32, 4x10 sheet = 40, shingle bundle = 33.3, 1 gal paint = 350). Null if not applicable.
    - weightLbs: box/pail weight in POUNDS (e.g. 5 or 30). Null if not sold by weight.
    - packCount: integer pieces per package if multi-pack (e.g. 2 for a 2-pack or pair, 1 for single piece). Null if 1 or unknown.
-4. When lowes.com gates store pricing behind a store selector, search current US / Northern California retail pricing for the exact same Lowe's product/size, return that grounded price with priceBasis="regional_retail_estimate", and note the benchmark source in notes.
-5. Never invent a lowes.com URL or Item #. Populate productUrl only with a verified https://www.lowes.com/... URL from your search results or the user-supplied canonical URL; otherwise set productUrl to null.`;
+5. When www.lowes.com gates store pricing behind a store selector, search current US / Northern California retail pricing for the exact same Lowe's product/size, return that grounded price with priceBasis="regional_retail_estimate", and note the benchmark source in notes (keep itemNumber/productUrl strictly tied to retail www.lowes.com or null).
+6. Never invent a URL or Item #. Populate productUrl only with the exact https://www.lowes.com/... product URL (/pd/... or /configure/...), the exact https://vertexaisearch.cloud.google.com/grounding-api-redirect/... URL from your Google Search results for that retail www.lowes.com product page, or the user-supplied canonical URL; otherwise set productUrl to null.`;
 
 const PRODUCT_LOOKUP_RESPONSE_SCHEMA = {
   type: 'object',
@@ -440,53 +540,78 @@ async function fetchGroundedPrices(items: LowesPriceLookupItemInput[]): Promise<
     }
   }
 
-  for (const reqItem of items) {
-    const raw = rawById.get(reqItem.id);
-    if (!raw) {
-      resultsMap.set(reqItem.id, {
+  await Promise.all(
+    items.map(async (reqItem) => {
+      const raw = rawById.get(reqItem.id);
+      if (!raw) {
+        resultsMap.set(reqItem.id, {
+          id: reqItem.id,
+          unitPrice: null,
+          matchedProduct: reqItem.name,
+          itemNumber: null,
+          itemNumberVerified: false,
+          productUrl: null,
+          priceBasis: 'not_found',
+          notes: 'No matching entry returned by grounded search.',
+          checkedAt: nowIso,
+          cached: false,
+          sources,
+        });
+        return;
+      }
+
+      const resolved = await resolveGroundedLowesProductUrl(raw.productUrl);
+      const rawUnitPrice = sanitizePrice(raw.unitPrice);
+      const rawMatchedProduct =
+        typeof raw.matchedProduct === 'string' && raw.matchedProduct.trim()
+          ? raw.matchedProduct.trim()
+          : reqItem.name;
+      const rawNotes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : '';
+      const isProSupplyContaminated =
+        Boolean(resolved.rejectedProSupply) ||
+        isLowesProSupplyUrl(String(raw.productUrl || '')) ||
+        /lowesprosupply|lowe'?s\s+pro\s+supply/i.test(`${rawNotes} ${rawMatchedProduct}`);
+
+      const unitPrice = isProSupplyContaminated ? null : rawUnitPrice;
+      const priceBasis = sanitizeBasis(raw.priceBasis, unitPrice);
+      const matchedProduct = isProSupplyContaminated ? reqItem.name : rawMatchedProduct;
+      const notes = isProSupplyContaminated
+        ? 'Ignored lowesprosupply.com B2B result — shop and verify directly on www.lowes.com.'
+        : rawNotes;
+      const candidateItemNum = sanitizeAiLowesItemNumber(raw.itemNumber);
+      const verifiedProductUrl =
+        resolved.url ||
+        (!resolved.rejectedNonLowes && reqItem.productUrl && isLowesProductPageUrl(reqItem.productUrl)
+          ? reqItem.productUrl
+          : null);
+
+      let itemNumber: string | null = null;
+      let itemNumberVerified = false;
+      if (!isProSupplyContaminated && !resolved.rejectedNonLowes && verifiedProductUrl && candidateItemNum) {
+        itemNumber = candidateItemNum;
+        itemNumberVerified = true;
+      }
+
+      const result: LowesPriceResult = {
         id: reqItem.id,
-        unitPrice: null,
-        matchedProduct: reqItem.name,
-        itemNumber: null,
-        productUrl: null,
-        priceBasis: 'not_found',
-        notes: 'No matching entry returned by grounded search.',
+        unitPrice,
+        matchedProduct,
+        itemNumber,
+        itemNumberVerified,
+        productUrl: verifiedProductUrl,
+        priceBasis,
+        notes,
         checkedAt: nowIso,
         cached: false,
         sources,
+      };
+      resultsMap.set(reqItem.id, result);
+      priceCache.set(getCacheKey(reqItem), {
+        expiresAt: Date.now() + CACHE_TTL_MS,
+        result,
       });
-      continue;
-    }
-
-    const unitPrice = sanitizePrice(raw.unitPrice);
-    const productUrl = sanitizeLowesUrl(raw.productUrl);
-    const priceBasis = sanitizeBasis(raw.priceBasis, unitPrice);
-    const matchedProduct =
-      typeof raw.matchedProduct === 'string' && raw.matchedProduct.trim()
-        ? raw.matchedProduct.trim()
-        : reqItem.name;
-    const itemNumber =
-      typeof raw.itemNumber === 'string' && raw.itemNumber.trim() ? raw.itemNumber.trim() : null;
-    const notes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : '';
-
-    const result: LowesPriceResult = {
-      id: reqItem.id,
-      unitPrice,
-      matchedProduct,
-      itemNumber,
-      productUrl,
-      priceBasis,
-      notes,
-      checkedAt: nowIso,
-      cached: false,
-      sources,
-    };
-    resultsMap.set(reqItem.id, result);
-    priceCache.set(getCacheKey(reqItem), {
-      expiresAt: Date.now() + CACHE_TTL_MS,
-      result,
-    });
-  }
+    }),
+  );
 
   return { modelUsed, resultsMap, sources };
 }
@@ -512,7 +637,7 @@ async function fetchSingleLowesProduct(options: {
 }): Promise<LowesProductLookupResponse> {
   const parsedUrl = options.canonicalUrl ? parseLowesProductUrl(options.canonicalUrl) : null;
   const promptParts = [
-    `Look up this single Lowe's product and current retail price for Lowe's Store #${LOWES_REDDING_STORE.storeNumber} (${LOWES_REDDING_STORE.address}).`,
+    `Look up this single Lowe's product and current retail price ONLY on www.lowes.com (never lowesprosupply.com) for Lowe's Store #${LOWES_REDDING_STORE.storeNumber} (${LOWES_REDDING_STORE.address}).`,
   ];
   if (options.canonicalUrl) promptParts.push(`Lowe's Product URL: ${options.canonicalUrl}`);
   if (parsedUrl?.productId) promptParts.push(`Lowe's URL Product ID: ${parsedUrl.productId}`);
@@ -531,20 +656,44 @@ async function fetchSingleLowesProduct(options: {
 
   const raw = parseSingleObjectOutput(outputText);
   const nowIso = new Date().toISOString();
-  const unitPrice = sanitizePrice(raw.unitPrice);
-  const priceBasis = sanitizeBasis(raw.priceBasis, unitPrice);
-  const productUrl = sanitizeLowesUrl(raw.productUrl) || parsedUrl?.canonicalUrl || null;
-  const title =
+  const resolved = await resolveGroundedLowesProductUrl(raw.productUrl);
+  const rawUnitPrice = sanitizePrice(raw.unitPrice);
+  const rawTitle =
     (typeof raw.title === 'string' && raw.title.trim()) ||
     parsedUrl?.title ||
     options.query ||
     options.targetItemName ||
     "Lowe's Product";
-  const spec = (typeof raw.spec === 'string' && raw.spec.trim()) || parsedUrl?.suggestedSpec || '';
-  const itemNumber =
-    typeof raw.itemNumber === 'string' && raw.itemNumber.trim()
-      ? raw.itemNumber.trim().slice(0, 64)
-      : options.itemNumber || null;
+  const rawSpec = (typeof raw.spec === 'string' && raw.spec.trim()) || parsedUrl?.suggestedSpec || '';
+  const rawNotes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : '';
+  const isProSupplyContaminated =
+    Boolean(resolved.rejectedProSupply) ||
+    isLowesProSupplyUrl(String(raw.productUrl || '')) ||
+    /lowesprosupply|lowe'?s\s+pro\s+supply/i.test(`${rawNotes} ${rawTitle} ${rawSpec}`);
+
+  const unitPrice = isProSupplyContaminated ? null : rawUnitPrice;
+  const priceBasis = sanitizeBasis(raw.priceBasis, unitPrice);
+  const verifiedProductUrl =
+    resolved.url ||
+    (parsedUrl?.canonicalUrl && isLowesProductPageUrl(parsedUrl.canonicalUrl) ? parsedUrl.canonicalUrl : null);
+  const title = isProSupplyContaminated
+    ? parsedUrl?.title || options.query || options.targetItemName || "Lowe's Product"
+    : rawTitle;
+  const spec = isProSupplyContaminated ? parsedUrl?.suggestedSpec || '' : rawSpec;
+  const notes = isProSupplyContaminated
+    ? 'Ignored lowesprosupply.com B2B result — shop and verify directly on www.lowes.com.'
+    : rawNotes;
+  const candidateItemNum = sanitizeAiLowesItemNumber(raw.itemNumber);
+
+  let itemNumber: string | null = options.itemNumber || null;
+  let itemNumberVerified = false;
+  if (isProSupplyContaminated || (resolved.rejectedNonLowes && !parsedUrl?.canonicalUrl)) {
+    itemNumber = options.itemNumber || null;
+    itemNumberVerified = false;
+  } else if (verifiedProductUrl && candidateItemNum) {
+    itemNumber = candidateItemNum;
+    itemNumberVerified = true;
+  }
 
   const uom = sanitizeUom(raw.uom, options.targetUom);
   const lengthFt = sanitizePositiveNumber(raw.lengthFt, 5, 500) ?? parsedUrl?.dimensions.lengthFt ?? null;
@@ -552,13 +701,13 @@ async function fetchSingleLowesProduct(options: {
   const weightLbs = sanitizePositiveNumber(raw.weightLbs, 2, 5000) ?? parsedUrl?.dimensions.weightLbs ?? null;
   const rawPack = sanitizePositiveNumber(raw.packCount, 0, 10000);
   const packCount = rawPack !== null ? Math.max(1, Math.round(rawPack)) : parsedUrl?.dimensions.packCount ?? null;
-  const notes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : '';
 
   const product: LowesProductLookupData = {
     title,
     spec,
     itemNumber,
-    productUrl,
+    itemNumberVerified,
+    productUrl: verifiedProductUrl,
     unitPrice,
     priceBasis,
     uom,
@@ -707,7 +856,9 @@ export async function handleLowesProductLookupRequest(
       return {
         status: 400,
         body: {
-          error: "Please enter a valid lowes.com product URL (for example, https://www.lowes.com/pd/...).",
+          error: isLowesProSupplyUrl(rawUrl)
+            ? 'lowesprosupply.com is a separate B2B catalog — shop only on www.lowes.com and provide a www.lowes.com URL.'
+            : "Please enter a valid www.lowes.com product URL (for example, https://www.lowes.com/pd/...).",
           code: 'INVALID_REQUEST',
         },
       };

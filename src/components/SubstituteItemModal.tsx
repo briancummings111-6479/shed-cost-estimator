@@ -24,6 +24,7 @@ import {
   calculateSubstitutedQuantity,
   formatLengthFt,
   formatRequirementSummary,
+  isLowesProSupplyUrl,
   normalizeLowesUrl,
   parseLowesProductUrl,
   type ItemSubstitution,
@@ -282,6 +283,13 @@ export default function SubstituteItemModal({
     if (isLookingUp) return;
 
     const trimmedUrl = productUrlInput.trim();
+    if (trimmedUrl && isLowesProSupplyUrl(trimmedUrl)) {
+      setLookupBanner({
+        type: 'error',
+        message: 'lowesprosupply.com is a separate B2B catalog — shop only on www.lowes.com and paste a www.lowes.com URL.',
+      });
+      return;
+    }
     const canonicalUrl = trimmedUrl ? normalizeLowesUrl(trimmedUrl) : null;
     if (trimmedUrl && !canonicalUrl) {
       setLookupBanner({
@@ -423,9 +431,13 @@ export default function SubstituteItemModal({
     const trimmedUrl = productUrlInput.trim();
     let canonicalUrl: string | undefined;
     if (trimmedUrl) {
+      if (isLowesProSupplyUrl(trimmedUrl)) {
+        setFormError('lowesprosupply.com is a separate B2B catalog — shop only on www.lowes.com.');
+        return;
+      }
       const normalized = normalizeLowesUrl(trimmedUrl);
       if (!normalized) {
-        setFormError("Lowe's URL must be a valid lowes.com address (e.g. https://www.lowes.com/pd/...).");
+        setFormError("Lowe's URL must be a valid www.lowes.com address (e.g. https://www.lowes.com/pd/...).");
         return;
       }
       canonicalUrl = normalized;

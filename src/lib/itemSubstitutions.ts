@@ -127,7 +127,7 @@ export function normalizeLowesUrl(raw: string): string | null {
     url.hostname = 'www.lowes.com';
     url.hash = '';
 
-    if (/^\/pd\//i.test(url.pathname)) {
+    if (/^\/(?:pd|configure)\//i.test(url.pathname)) {
       const cleanParams = new URLSearchParams();
       url.searchParams.forEach((value, key) => {
         const lowerKey = key.toLowerCase();
@@ -148,6 +148,29 @@ export function normalizeLowesUrl(raw: string): string | null {
 
 export function isValidLowesUrl(raw: string): boolean {
   return normalizeLowesUrl(raw) !== null;
+}
+
+export function isLowesProductPageUrl(rawUrl: string): boolean {
+  const normalized = normalizeLowesUrl(rawUrl);
+  if (!normalized) return false;
+  try {
+    const pathname = new URL(normalized).pathname;
+    return /^\/(?:pd|configure)\/[^/]+/i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isLowesProSupplyUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  if (/lowesprosupply\.com/i.test(trimmed)) return true;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return host === 'lowesprosupply.com' || host.endsWith('.lowesprosupply.com');
+  } catch {
+    return false;
+  }
 }
 
 function formatSlugUnit(unit: string): string {

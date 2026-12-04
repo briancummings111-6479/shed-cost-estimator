@@ -1,4 +1,4 @@
-import type { ItemSubstitution } from './itemSubstitutions';
+import { isLowesProSupplyUrl, type ItemSubstitution } from './itemSubstitutions';
 
 export type { ItemSubstitution };
 
@@ -310,7 +310,7 @@ export function normalizeItemSubstitutions(raw: unknown): Record<string, ItemSub
     if (!targetItemId) continue;
 
     const rawUrl = typeof r.productUrl === 'string' ? r.productUrl.trim() : '';
-    const productUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined;
+    const productUrl = /^https?:\/\//i.test(rawUrl) && !isLowesProSupplyUrl(rawUrl) ? rawUrl : undefined;
     const rawItemNumber = typeof r.itemNumber === 'string' ? r.itemNumber.trim().slice(0, 64) : '';
     const itemNumber = rawItemNumber || undefined;
 
@@ -354,7 +354,7 @@ function normalizeAdditionalItems(raw: unknown): AdditionalSupplierItem[] {
     const r = entry as Record<string, unknown>;
     const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : createAdditionalItemId();
     const rawUrl = typeof r.customUrl === 'string' ? r.customUrl.trim() : '';
-    const customUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : undefined;
+    const customUrl = /^https?:\/\//i.test(rawUrl) && !isLowesProSupplyUrl(rawUrl) ? rawUrl : undefined;
     items.push({
       id,
       name: asString(r.name, ''),
